@@ -526,6 +526,31 @@ def cmd_import_docs(args):
     return EXIT_OK if v["ok"] else EXIT_VERIFY
 
 
+def cmd_import_pdf(args):
+    """导入单个 pdf：有文字层按目录拆篇，纯图片自动 OCR 切帖，全部与库内判重。"""
+    from zha_import_pdf import run as pdf_run
+
+    path = os.path.abspath(args.path)
+    if not os.path.isfile(path):
+        raise core.UsageError(f"文件不存在：{path}")
+    proj = core.Project(os.path.dirname(path), "", "", db_path=args.db)
+    proj.create_db = True
+    owner = (args.token or "").strip()
+    if not owner:
+        owner = os.path.splitext(os.path.basename(path))[0]
+        log(f"[warn] 未指定 -t，用文件名作为账号：{owner}")
+    proj.token = owner
+    log(f"[import-pdf] {os.path.basename(path)}\n              → 账号 {owner} 入库 {proj.db_path}")
+    res = pdf_run(proj, path, owner, dry_run=args.dry_run,
+                  force_ocr=args.ocr, pages=args.pages, dpi=args.dpi)
+    if args.dry_run:
+        return EXIT_OK
+    from zha_verify import stats, verify
+    stats(proj)
+    v = verify(proj)
+    return EXIT_OK if v["ok"] else EXIT_VERIFY
+
+
 def cmd_set_cookie(args):
     proj = resolve_project(args.project, args.token, open_cookie(args))
     ck = open_cookie(args) or input("粘贴整行 Cookie（k=v; k=v）后回车：").strip()
@@ -635,6 +660,16 @@ def build_parser():
     p.add_argument("--db", help="指定数据库（默认 ./data/archive.db）")
     p.add_argument("--dry-run", action="store_true", help="只解析与判重，不写库")
     p.set_defaults(func=cmd_import_docs)
+
+    p = sub.add_parser("import-pdf", parents=[common],
+                       help="导入单个 pdf（有文字层按目录拆篇；纯图片自动 OCR 切帖）")
+    p.add_argument("path", help="pdf 文件路径")
+    p.add_argument("--db", help="指定数据库（默认 ./data/archive.db）")
+    p.add_argument("--dry-run", action="store_true", help="只解析与判重，不写库")
+    p.add_argument("--ocr", action="store_true", help="强制走 OCR（忽略文字层）")
+    p.add_argument("--pages", help='只处理这些页，如 "49-52"（OCR 调试用）')
+    p.add_argument("--dpi", type=int, default=150, help="OCR 渲染 DPI（默认 150）")
+    p.set_defaults(func=cmd_import_pdf)
 
     p = sub.add_parser("accounts", parents=[common], help="列出库里所有账号")
     p.set_defaults(func=cmd_accounts)

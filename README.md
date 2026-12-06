@@ -3,7 +3,7 @@
 把知乎账号（以 token 标识）的**回答 / 文章 / 想法**归档进一个本地 SQLite 文件，支持增量更新、旧项目迁移、跨账号检索。
 就是一个普通命令行程序：`./zhihu_archive.py <子命令>`，不产出 markdown 目录树，正文、图片、元数据、运行记录全在库里。
 
-当前版本：**3.1.0**
+当前版本：**3.2.0**
 
 ---
 
@@ -26,13 +26,14 @@ bash setup.sh                 # 只需一次：建 .venv 并装依赖
 
 ```
 zha_user_archive_tool/
-├── zhihu_archive.py        # 唯一入口（CLI，16 个子命令）
+├── zhihu_archive.py        # 唯一入口（CLI，17 个子命令）
 ├── zha_core.py             # 定位账号 / SQLite schema / API 会话 / 错误码
 ├── zha_crawl.py            # probe / crawl / fetch / diff
 ├── zha_render.py           # HTML、想法 JSON → Markdown，图片按 sha1 入 BLOB
 ├── zha_verify.py           # 8 项校验 + stats
 ├── zha_import.py           # 旧 md 项目 → 数据库迁移
 ├── zha_import_docx.py      # docx 导出包 → 数据库（标准库解析 + 判重）
+├── zha_import_pdf.py       # 单个 pdf → 数据库（文字版拆篇 / 图片版 OCR 切帖）
 ├── refresh_ids.py          # 兼容壳 → crawl --force
 ├── incremental_update.py   # 兼容壳 → update / diff / verify
 ├── setup.sh                # 建 .venv + 装依赖
@@ -145,6 +146,21 @@ v1 的形态是「每个归档项目自带一套 `_tools/*.py`，再由文档教
 - 图片按 sha1 入 BLOB，正文引用改写为 `zhimg:<sha1>.<ext>`；导入后自动 `stats` + `verify`
 - 可重复执行：同一目录第二次跑应显示「将导入 0 条」
 
+### 导入单个 pdf（导出稿 / 截屏集）
+
+```bash
+./zhihu_archive.py import-pdf "<文件.pdf>" -t <token>
+./zhihu_archive.py import-pdf "<文件.pdf>" -t <token> --dry-run   # 只解析与判重
+./zhihu_archive.py import-pdf "<文件.pdf>" -t <token> --ocr       # 强制走 OCR
+./zhihu_archive.py import-pdf "<文件.pdf>" -t <token> --pages 49-52  # 只处理部分页（调试）
+```
+
+- **有文字层**：用 `pdftotext -layout` 取文本，按开头的「…… 页码」目录行拆成条目，标题与正文粘在一起的会自动切开；无目录时整份作为一条
+- **纯图片**（截屏/照片）：逐页 `pdftoppm` 渲染 + `tesseract` OCR（需 `chi_sim` 语言包），按「N 人赞同了该想法/回答/文章」切出帖子，截屏里的发布时间、赞数一并入库
+- 判重与 `import-docs` 同思路：正文指纹、正文重合度 ≥60%、首行标题撞车，三者任一命中即跳过并打印原因
+- 合成 id 前缀：文字版 `book-`、OCR 版 `shot-`；OCR 文本在 `meta_json` 里标注来源文件、页码与「OCR 识别」
+- 依赖：`poppler-utils`；OCR 另需 `tesseract-ocr` 与 `chi_sim`
+
 ### 查询
 
 ```bash
@@ -217,6 +233,7 @@ v1 的形态是「每个归档项目自带一套 `_tools/*.py`，再由文档教
 
 ## 版本
 
+- **3.2.0** — 新增 `import-pdf`：单个 pdf 入库。有文字层的按目录拆篇，纯图片的逐页 OCR、按帖子切开，带发布时间/赞数，统一与库内判重（正文指纹 / 重合度 / 标题）
 - **3.1.0** — 新增 `web/` 网页阅读站（Flask）：账号/类型/排序筛选、全文搜索、Markdown 详情、图片直接从 BLOB 出，只读访问；`update` 支持 `--all` 跨账号批量更新；新增 `import-docs` 直接导入 docx/pdf 导出包（标准库解析、按 id/正文/标题三重去重）
 - **3.0.0** — 从「技能」形态改为独立脚本程序：平铺目录、自带 `.venv`、单库多账号（`items.owner`）、新增 `accounts`、跨账号 `search`
 - **2.0.0** — 收敛为单一 CLI；内容全部入库 SQLite；新增 `import` 迁移、`search`/`show`、`--dry-run`、8 项校验
