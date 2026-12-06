@@ -7,14 +7,17 @@
     ./zhihu_archive.py accounts                        # 看库里有哪些账号
     ./zhihu_archive.py init    -t <token>               # 登记账号 + 建库
     ./zhihu_archive.py run     -t <token>               # 首次全量
-    ./zhihu_archive.py update  -t <token>               # 增量更新（默认）
+    ./zhihu_archive.py update                           # 增量更新（多账号库自动全量更新）
+    ./zhihu_archive.py update  -t <token>               # 只更新一个账号
+    ./zhihu_archive.py update  --all                    # 显式更新全部账号
     ./zhihu_archive.py verify  -t <token>               # 只校验
     ./zhihu_archive.py stats   -t <token>               # 看统计
     ./zhihu_archive.py search  关键词                    # 跨账号检索
     ./zhihu_archive.py show    <内容ID>
     ./zhihu_archive.py import  <旧项目目录>              # 迁移历史 md 项目
 
-退出码：0 成功 / 2 登录态失效（需重新取 z-Cookie） / 3 校验未通过 / 4 参数或环境问题
+退出码：0 成功 / 1 部分账号失败 / 2 登录态失效（需重新取 z-Cookie）
+        / 3 校验未通过 / 4 参数或环境问题
 """
 from __future__ import annotations
 
@@ -24,14 +27,15 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import zha_core as core                       # noqa: E402
-from zha_core import (KINDS, KIND_CN, ZhaError, log, now, resolve_project,  # noqa: E402
-                      start_run, finish_run, snapshot_items)
+from zha_core import (KINDS, KIND_CN, AuthError, ZhaError, log, now,  # noqa: E402
+                      resolve_project, start_run, finish_run, snapshot_items)
 
-EXIT_OK, EXIT_AUTH, EXIT_VERIFY, EXIT_USAGE = 0, 2, 3, 4
+EXIT_OK, EXIT_PARTIAL, EXIT_AUTH, EXIT_VERIFY, EXIT_USAGE = 0, 1, 2, 3, 4
 
 
 # ---------------------------------------------------------------- 工具
@@ -170,12 +174,14 @@ def cmd_render(args):
     return EXIT_OK
 
 
-def _final_verify(proj, run_id, res, cmd):
+def _final_verify(proj, run_id, res, cmd, quiet=False):
     from zha_verify import verify
-    v = verify(proj, quiet=False)
+    v = verify(proj, quiet=quiet)
     finish_run(proj.db, run_id, "ok" if v["ok"] else "verify-failed",
                {**res, "verify_ok": v["ok"]})
     if v["ok"]:
+        if quiet:                     # 多账号批量时由汇总表统一呈现，不逐账号刷屏
+            return EXIT_OK
         from zha_verify import stats as stats_fn
         log(f"[{cmd}] 完成，库已就绪：{proj.db_path}")
         stats_fn(proj)
@@ -201,40 +207,138 @@ def cmd_run(args):
     return _final_verify(proj, run_id, res, "run")
 
 
-def cmd_update(args):
-    proj = resolve_project(args.project, args.token, open_cookie(args))
+def _update_one(proj, args, quiet_verify=False):
+    """单个账号的完整增量：重枚举 → 比对 → 失效改动项 → 补抓 → 渲染 → 校验。
+
+    返回 {"code", "diff", "res"}；不抛异常之外的流程控制。
+    """
     from zha_crawl import (crawl, diff, fetch, invalidate_changed, mark_gone,  # noqa: F401
                            probe)
     from zha_render import render
 
-    def pipeline(p):
-        run_id = start_run(p.db, "update", p.token)
-        snap = snapshot_items(p.db, p.token)
-        probe(p, quiet=True)
-        res = {"snapshot": snap}
-        res["crawl"] = crawl(p, parse_kinds(args.kinds), force=True, run_id=run_id)
-        d = diff(p)
-        res["diff"] = {k: {kk: len(vv) if isinstance(vv, list) else vv
-                           for kk, vv in v.items()} for k, v in d.items()}
-        changed = sum(len(d[k]["changed"]) for k in KINDS)
-        if changed:
-            invalidate_changed(p, d)
-        gone = mark_gone(p, d)
-        if gone:
-            log(f"[update] {gone} 条内容已在知乎消失，标记 gone（正文保留）")
-        if args.dry_run:
-            log("[update] --dry-run：到此为止，未抓正文、未改真库")
-            finish_run(p.db, run_id, "ok", res, note="dry-run")
-            return EXIT_OK, res
-        res["fetch"] = fetch(p, parse_kinds(args.kinds))
-        res["render"] = render(p, parse_kinds(args.kinds))
-        finish_run(p.db, run_id, "ok", res)
-        v = _final_verify(p, run_id, res, "update")
-        return v, res
+    kinds = parse_kinds(args.kinds)
+    run_id = start_run(proj.db, "update", proj.token)
+    snap = snapshot_items(proj.db, proj.token)
+    probe(proj, quiet=True)
+    res = {"snapshot": snap}
+    res["crawl"] = crawl(proj, kinds, force=True, run_id=run_id, quiet=quiet_verify)
+    d = diff(proj, quiet=quiet_verify)
+    res["diff"] = {k: {kk: len(vv) if isinstance(vv, list) else vv
+                       for kk, vv in v.items()} for k, v in d.items()}
+    changed = sum(len(d[k]["changed"]) for k in KINDS)
+    if changed:
+        invalidate_changed(proj, d)
+        log(f"[update] {changed} 条内容有改动，正文将重抓")
+    gone = mark_gone(proj, d)
+    if gone:
+        log(f"[update] {gone} 条内容已在知乎消失，标记 gone（正文保留）")
+    new = sum(len(d[k]["added"]) for k in KINDS)
+    if new:
+        log(f"[update] 新增 {new} 条，将抓取正文")
+    if args.dry_run:
+        log("[update] --dry-run：到此为止，未抓正文、未改真库")
+        finish_run(proj.db, run_id, "ok", res, note="dry-run")
+        return {"code": EXIT_OK, "diff": d, "res": res}
+    res["fetch"] = fetch(proj, kinds, quiet=quiet_verify)
+    res["render"] = render(proj, kinds, quiet=quiet_verify)
+    finish_run(proj.db, run_id, "ok", res)
+    code = _final_verify(proj, run_id, res, "update", quiet=quiet_verify)
+    return {"code": code, "diff": d, "res": res}
+
+
+def _update_all(args, owners):
+    """逐个账号跑完整 update；单账号失败不拖累其他账号。
+
+    同一份 cookie 可读所有账号的公开内容，所以 cookie 只解析一次。
+    """
+    base = resolve_project(args.project, owners[0], open_cookie(args))
+    log(f"[update] 多账号模式：共 {len(owners)} 个账号 "
+        f"({'、'.join(owners)})")
+    if not args.dry_run:
+        log("[update] 逐个枚举会比单账号慢，中途 Ctrl-C 不会丢数据")
+
+    results = {}
+
+    def work(p):
+        for i, tok in enumerate(owners, 1):
+            p.token = tok
+            log(f"\n──── ({i}/{len(owners)}) {tok} " + "─" * 36)
+            t0 = time.time()
+            try:
+                out = _update_one(p, args, quiet_verify=True)
+                results[tok] = dict(out, elapsed=time.time() - t0)
+            except AuthError as e:
+                # 同一个 cookie 失效，后面的账号也没法跑，直接收尾
+                results[tok] = {"code": EXIT_AUTH, "err": str(e),
+                                "elapsed": time.time() - t0}
+                log(f"[update] {tok} 登录态失效，后续账号中止：{e}")
+                break
+            except ZhaError as e:
+                results[tok] = {"code": e.code, "err": str(e),
+                                "elapsed": time.time() - t0}
+                log(f"[update] {tok} 失败：{e}")
+            except Exception as e:                       # 单账号异常不影响批处理
+                results[tok] = {"code": EXIT_PARTIAL, "err": repr(e),
+                                "elapsed": time.time() - t0}
+                log(f"[update] {tok} 异常：{e!r}")
+            if i < len(owners) and not args.dry_run:
+                time.sleep(2)
 
     if args.dry_run:
-        return with_clone(proj, lambda p: pipeline(p)[0])
-    return pipeline(proj)[0]
+        with_clone(base, work)          # 全部账号都在副本上跑，真库零写入
+    else:
+        work(base)
+    return _update_report(results, owners, args)
+
+
+def _update_report(results, owners, args):
+    """汇总表：每个账号新增/改动/消失 + 校验结果。"""
+    log("\n" + "=" * 64)
+    log("[update] 汇总" + ("（dry-run，未写入真库）" if args.dry_run else ""))
+    bad, auth_failed = [], False
+    for tok in owners:
+        r = results.get(tok)
+        if not r:
+            log(f"  {tok:<26} 未执行")
+            bad.append(tok)
+            continue
+        if r.get("err"):
+            log(f"  {tok:<26} 失败：{r['err'][:64]}")
+            bad.append(tok)
+            auth_failed = auth_failed or r.get("code") == EXIT_AUTH
+            continue
+        d = r["diff"]
+        n = sum(len(d[k]["added"]) for k in KINDS)
+        c = sum(len(d[k]["changed"]) for k in KINDS)
+        g = sum(len(d[k]["gone"]) for k in KINDS)
+        ok = r["code"] == EXIT_OK
+        log(f"  {tok:<26} 新增 {n:>4}  改动 {c:>4}  消失 {g:>3}  "
+            f"校验 {'✓' if ok else '✗'}  {r.get('elapsed', 0):>4.0f}s")
+        if not ok:
+            bad.append(tok)
+    if not bad:
+        log("[update] 全部账号更新完成")
+        return EXIT_OK
+    log(f"[update] {len(bad)}/{len(owners)} 个账号未通过：{'、'.join(bad)}")
+    return EXIT_AUTH if auth_failed else EXIT_VERIFY
+
+
+def cmd_update(args):
+    tok_arg = (args.token or "").strip()
+    if args.all and tok_arg:
+        raise core.UsageError("--all 与 -t 互斥：更新全部账号用 --all，"
+                              "只更一个用 -t <token>（二者都空时多账号库默认全部更新）")
+    owners = core.db_owners()
+    if args.all or (not tok_arg and len(owners) > 1):
+        if not owners:
+            raise core.UsageError(
+                f"库里还没有账号：{core.DB_PATH}\n"
+                "先用 `init -t <token>` / `run` / `import <旧项目>` 建库")
+        return _update_all(args, owners)
+    proj = resolve_project(args.project, args.token, open_cookie(args))
+    if args.dry_run:
+        return with_clone(proj, lambda p: _update_one(p, args)["code"])
+    return _update_one(proj, args)["code"]
 
 
 def cmd_diff(args):
@@ -412,7 +516,8 @@ def cmd_set_cookie(args):
 def build_parser():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("-p", "--project", help="旧项目目录（取 cookie/token；数据库固定在工具目录）")
-    common.add_argument("-t", "--token", help="账号 token（库里有多个账号时必须指定）")
+    common.add_argument("-t", "--token",
+                        help="账号 token（update 省略时更新全部账号；其他命令在多账号库中必填）")
     common.add_argument("--cookie", help="直接给整行 cookie")
     common.add_argument("--cookie-file", help="cookie 文件路径")
     common.add_argument("-q", "--quiet", action="store_true", help="少输出")
@@ -425,8 +530,10 @@ def build_parser():
   ./zhihu_archive.py accounts                              # 看库里有哪些账号
   ./zhihu_archive.py init    -t 31-84-60-18-88 --cookie-file <cookie>
   ./zhihu_archive.py run     -t 31-84-60-18-88             # 首次全量
-  ./zhihu_archive.py update  -t 31-84-60-18-88             # 以后每次增量
-  ./zhihu_archive.py update  -t 31-84-60-18-88 --dry-run   # 只预演，不动库
+  ./zhihu_archive.py update                                 # 多账号库：全部更新
+  ./zhihu_archive.py update  --all                          # 同上，写得更明确
+  ./zhihu_archive.py update  -t 31-84-60-18-88              # 只更新这一个账号
+  ./zhihu_archive.py update  --all --dry-run                # 全账号只预演，不动库
   ./zhihu_archive.py import  ~/MyData/知乎爬取牛人文章/zhihu-ebeijiu
   ./zhihu_archive.py search  半导体                         # 跨账号检索
   ./zhihu_archive.py show    2097100759204630718
@@ -460,6 +567,8 @@ def build_parser():
     p = sub.add_parser("update", parents=[common],
                        help="增量更新：重枚举→比对→补抓→渲染→校验")
     p.add_argument("-k", "--kinds", help="限定类型：answer,article,pin")
+    p.add_argument("--all", action="store_true",
+                   help="更新库里全部账号（多账号库不带 -t 时也是全部）")
     p.add_argument("--dry-run", action="store_true", help="只预演比对，不动真库")
     p.set_defaults(func=cmd_update)
 

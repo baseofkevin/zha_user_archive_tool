@@ -86,11 +86,20 @@ v1 的形态是「每个归档项目自带一套 `_tools/*.py`，再由文档教
 ### 增量更新
 
 ```bash
-./zhihu_archive.py update -t <token>            # 一步到底
-./zhihu_archive.py update -t <token> --dry-run  # 在库副本上预演，不动真库
+./zhihu_archive.py update                       # 多账号库：逐个账号全部更新
+./zhihu_archive.py update --all                 # 同上，写得更明确
+./zhihu_archive.py update -t <token>            # 只更新一个账号
+./zhihu_archive.py update --all --dry-run       # 全账号预演，不动真库
+./zhihu_archive.py update -t <token> -k pin     # 只更想法（answer,article,pin）
 ./zhihu_archive.py diff   -t <token>            # 只看新增/消失/被编辑
 ./zhihu_archive.py verify -t <token>            # 只校验
 ```
+
+`update` 对每个账号跑同一条流水线：**重枚举 → 与快照比对 → 失效改动项 → 补抓正文 → 重渲染 → 校验**。
+- 新增条目：抓到正文并渲染
+- 知乎标记 `updated` 变化的条目：清正文重抓，图片按 sha1 复用
+- 本次枚举没出现的条目：标 `gone`，正文保留不删
+- 多账号模式下单个账号失败不拖累其他账号，末尾打汇总表（新增/改动/消失/校验/耗时）；中途 Ctrl-C 不丢进度
 
 ### 迁移旧项目
 
@@ -150,9 +159,10 @@ v1 的形态是「每个归档项目自带一套 `_tools/*.py`，再由文档教
 | 码 | 含义 |
 | --- | --- |
 | 0 | 成功 |
+| 1 | 多账号批量里有账号异常（其他账号已完成） |
 | 2 | 登录态失效（602 / 40362 / 401），需重新取 `z_c0` |
-| 3 | 数据已入库，但校验未通过 |
-| 4 | 参数或环境问题 |
+| 3 | 数据已入库，但校验未通过（批量模式下至少一个账号未过） |
+| 4 | 参数或环境问题（如 `--all` 与 `-t` 同用） |
 
 ---
 
@@ -161,7 +171,7 @@ v1 的形态是「每个归档项目自带一套 `_tools/*.py`，再由文档教
 | 现象 | 原因与处理 |
 | --- | --- |
 | 602 / 40362 | Cookie 失效。浏览器登录 → 从 CDP 层取 `z_c0`（httpOnly，`document.cookie` 读不到）→ `set-cookie` |
-| 提示「库里有多个账号，必须用 -t」 | 多账号库下所有写操作都要指明账号，先 `accounts` 看一眼 |
+| 提示「库里有多个账号，必须用 -t」 | 除 `update` 外的命令在多账号库下都要指明账号，先 `accounts` 看一眼；`update` 省略 `-t` 即更新全部 |
 | 偶发 `SSLError` / `ReadTimeout` | 网络抖动，双通道轮换 + 指数退避会自动续；连续失败才需冷却重跑 |
 | 中断了怎么办 | 原命令直接重跑。枚举进度在 `harvest_state`，正文按 `content_raw` 是否为空续传 |
 | 图片变少/缺失 | `render --force` 重渲染；图片按 sha1 复用，不会重复下载 |
