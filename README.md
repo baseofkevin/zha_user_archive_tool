@@ -1,0 +1,184 @@
+# zha_user_archive_tool
+
+把知乎账号（以 token 标识）的**回答 / 文章 / 想法**归档进一个本地 SQLite 文件，支持增量更新、旧项目迁移、跨账号检索。
+就是一个普通命令行程序：`./zhihu_archive.py <子命令>`，不产出 markdown 目录树，正文、图片、元数据、运行记录全在库里。
+
+当前版本：**3.0.0**
+
+---
+
+## 30 秒上手
+
+```bash
+cd ~/MyData/zha_user_archive_tool
+bash setup.sh                 # 只需一次：建 .venv 并装依赖
+
+./zhihu_archive.py accounts   # 看库里有哪些账号
+./zhihu_archive.py run    -t <token>          # 首次全量
+./zhihu_archive.py update -t <token>          # 以后每次增量
+```
+
+数据库固定在 `./data/archive.db`，**所有账号共用这一个文件**，靠 `items.owner` 列区分。
+
+---
+
+## 目录结构
+
+```
+zha_user_archive_tool/
+├── zhihu_archive.py        # 唯一入口（CLI，16 个子命令）
+├── zha_core.py             # 定位账号 / SQLite schema / API 会话 / 错误码
+├── zha_crawl.py            # probe / crawl / fetch / diff
+├── zha_render.py           # HTML、想法 JSON → Markdown，图片按 sha1 入 BLOB
+├── zha_verify.py           # 8 项校验 + stats
+├── zha_import.py           # 旧 md 项目 → 数据库迁移
+├── refresh_ids.py          # 兼容壳 → crawl --force
+├── incremental_update.py   # 兼容壳 → update / diff / verify
+├── setup.sh                # 建 .venv + 装依赖
+├── requirements.txt
+├── data/archive.db         # 唯一的数据库（.gitignore 已排除）
+└── .venv/                  # 项目自带虚拟环境
+```
+
+---
+
+## 为什么是「一个 CLI + 一个库」
+
+v1 的形态是「每个归档项目自带一套 `_tools/*.py`，再由文档教人分步跑、手工躲坑」。
+坑都在流程里（编号撞车、批量删除被拦、断点续传被误跳过），靠文档提醒迟早会漏。现在流程固化进代码：
+
+| 以前的坑 | 现在的处理 |
+| --- | --- |
+| 重建时新旧编号撞车，文件翻倍 | 没有文件，`(kind, id)` 是主键 |
+| 批量删除 ≥50 被安全策略拦 | 不再需要删除，消失条目只标 `status='gone'` |
+| 增量前必须记得「强制重枚举」 | `update` 内部自动重枚举 |
+| 只比 ID 漏掉「静默编辑」 | 比对 `updated`，变更条目自动重抓 |
+| `_raw/ids_*.json` 的 `items` 是 dict | 迁移层同时兼容 dict 与 list |
+| 详情接口被封（40362/10003） | 正文统一走列表接口 `include=data[*].content` |
+| 图片懒加载 / 公式图 / 占位图 | 渲染层处理，图片按 sha1 入 BLOB，公式还原 `$$...$$` |
+| 想法 content 是结构化数组 | 单独转换，纯转发自动回落 `origin_pin` |
+| 多个账号各存一个库，搜不全 | 单库多账号，`search` 默认跨账号 |
+
+---
+
+## 环境
+
+| 项 | 说明 |
+| --- | --- |
+| Python | 3.9+，依赖 `requests` / `beautifulsoup4` / `lxml` / `markdownify` |
+| 解释器 | 用 `./zhihu_archive.py` 直接跑；缺依赖会自动切到项目 `.venv`，再缺就提示跑 `setup.sh` |
+| 网络 | 需能访问 `www.zhihu.com/api/v4` 与 `api.zhihu.com`（双通道轮换） |
+| 凭证 | 登录 Cookie `z_c0`，放 `{项目}/.secrets/cookie.txt`，或 `--cookie-file` 传 |
+
+---
+
+## 使用
+
+### 首次全量
+
+```bash
+./zhihu_archive.py init -t <token> --cookie-file <cookie.txt>
+./zhihu_archive.py run  -t <token>
+```
+
+`init` 建库 + 存 cookie + 探测账号；`run` = probe → crawl → fetch → render → verify。
+
+### 增量更新
+
+```bash
+./zhihu_archive.py update -t <token>            # 一步到底
+./zhihu_archive.py update -t <token> --dry-run  # 在库副本上预演，不动真库
+./zhihu_archive.py diff   -t <token>            # 只看新增/消失/被编辑
+./zhihu_archive.py verify -t <token>            # 只校验
+```
+
+### 迁移旧项目
+
+```bash
+./zhihu_archive.py import ~/MyData/知乎爬取牛人文章/zhihu-ebeijiu
+```
+
+读旧项目的 `_raw/` 与 `answers|posts|pins/*.md`，把 md 正文、`.assets/` 图片、原始 JSON 灌进统一的 `data/archive.db`。
+**只读旧文件，不删不改**；迁完自动 `verify`。
+
+### 查询
+
+```bash
+./zhihu_archive.py accounts                 # 所有账号 + 条目数一览
+./zhihu_archive.py stats  -t <token>        # 单账号概览（--json 机器可读）
+./zhihu_archive.py search 半导体 --limit 10  # 跨账号全文检索，-t 可限定账号
+./zhihu_archive.py show   2097100759204630718
+```
+
+---
+
+## 数据库
+
+单文件 `data/archive.db`（WAL 模式）。
+
+| 表 | 内容 |
+| --- | --- |
+| `items` | 条目主体：`owner`/kind/id/title/url/created/updated/voteup/comments/excerpt、`content_raw`、`content_md`、`md_chars`、`status`、`seen_run` |
+| `images` | 图片 BLOB，按 `sha1` 全局去重（正文引用写作 `zhimg:<sha1>.<ext>`） |
+| `item_images` | 条目 → 图片映射（含序号与原 url） |
+| `members` | 每个账号的昵称、签名、账面内容量、粉丝数 |
+| `harvest_state` | 枚举进度，主键 `(owner, kind)` —— 每个账号独立续传 |
+| `items_snapshot` | 每次增量前的状态快照（diff 基准），按 `owner` 隔离 |
+| `runs` | 每次运行的账号、阶段、统计、状态 |
+
+`content_md` 是**不带标题**的正文：标题在 `items.title`，避免 `show`/导出时重复。
+
+---
+
+## 校验（8 项，任何一项不过即退出码 3）
+
+1. 条目字段缺失（kind/id/标题）
+2. 正文未渲染（有 `content_raw` 但 `content_md` 空）
+3. 正文截断嫌疑（回答正文去标签后 < 摘要 70% 且差 >30 字）
+4. 图片引用未登记（`zhimg:` 引用在 `item_images` 找不到）
+5. 悬空图片引用（sha1 在 `images` 不存在）
+6. 图片 BLOB 为空
+7. 远端图链（正文里仍有 `http(s)://` 图片）
+8. 公式图片残留（`equation` 图未还原）
+
+账面数与实抓数的差异只提示不判失败：`answer_count` 有缓存延迟，已删除/折叠/私有内容接口不下发。
+
+---
+
+## 退出码
+
+| 码 | 含义 |
+| --- | --- |
+| 0 | 成功 |
+| 2 | 登录态失效（602 / 40362 / 401），需重新取 `z_c0` |
+| 3 | 数据已入库，但校验未通过 |
+| 4 | 参数或环境问题 |
+
+---
+
+## 常见问题
+
+| 现象 | 原因与处理 |
+| --- | --- |
+| 602 / 40362 | Cookie 失效。浏览器登录 → 从 CDP 层取 `z_c0`（httpOnly，`document.cookie` 读不到）→ `set-cookie` |
+| 提示「库里有多个账号，必须用 -t」 | 多账号库下所有写操作都要指明账号，先 `accounts` 看一眼 |
+| 偶发 `SSLError` / `ReadTimeout` | 网络抖动，双通道轮换 + 指数退避会自动续；连续失败才需冷却重跑 |
+| 中断了怎么办 | 原命令直接重跑。枚举进度在 `harvest_state`，正文按 `content_raw` 是否为空续传 |
+| 图片变少/缺失 | `render --force` 重渲染；图片按 sha1 复用，不会重复下载 |
+| 迁移后字数比旧 md 少 | 旧 md 的 `# 标题` 行被去掉了（标题已在 `title` 字段），约每条少「标题长度 + 4」字 |
+| 想把内容导出成文件 | 从 `items.content_md` 取，配合 `item_images`/`images` 写图片 |
+
+---
+
+## 版本
+
+- **3.0.0** — 从「技能」形态改为独立脚本程序：平铺目录、自带 `.venv`、单库多账号（`items.owner`）、新增 `accounts`、跨账号 `search`
+- **2.0.0** — 收敛为单一 CLI；内容全部入库 SQLite；新增 `import` 迁移、`search`/`show`、`--dry-run`、8 项校验
+- **1.1.0** — 增量更新（`refresh_ids.py` + `incremental_update.py`）
+- **1.0.0** — 首次全量归档
+
+---
+
+## 免责声明
+
+本项目用于**个人内容备份**，仅归档你有权访问的公开内容。使用时请遵守知乎用户协议与 `robots.txt`，控制请求频率（内置 1~3s 随机间隔），不要用于批量采集他人数据或商业分发。归档内容版权归原作者所有。
