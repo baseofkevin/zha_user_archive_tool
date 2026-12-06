@@ -3,7 +3,7 @@
 把知乎账号（以 token 标识）的**回答 / 文章 / 想法**归档进一个本地 SQLite 文件，支持增量更新、旧项目迁移、跨账号检索。
 就是一个普通命令行程序：`./zhihu_archive.py <子命令>`，不产出 markdown 目录树，正文、图片、元数据、运行记录全在库里。
 
-当前版本：**3.0.0**
+当前版本：**3.1.0**
 
 ---
 
@@ -32,13 +32,33 @@ zha_user_archive_tool/
 ├── zha_render.py           # HTML、想法 JSON → Markdown，图片按 sha1 入 BLOB
 ├── zha_verify.py           # 8 项校验 + stats
 ├── zha_import.py           # 旧 md 项目 → 数据库迁移
+├── zha_import_docx.py      # docx 导出包 → 数据库（标准库解析 + 判重）
 ├── refresh_ids.py          # 兼容壳 → crawl --force
 ├── incremental_update.py   # 兼容壳 → update / diff / verify
 ├── setup.sh                # 建 .venv + 装依赖
 ├── requirements.txt
+├── web/                    # 网页阅读站（Flask，只读）
+│   ├── webapp.py           # 入口：列表 / 详情 / 图片三个路由
+│   ├── templates/          # base / list / detail / 404 / empty
+│   └── static/app.css      # 样式（跟随系统浅色/深色）
 ├── data/archive.db         # 唯一的数据库（.gitignore 已排除）
 └── .venv/                  # 项目自带虚拟环境
 ```
+
+---
+
+## 网页阅读
+
+```bash
+./web/webapp.py                  # 起服务并自动打开浏览器（127.0.0.1:8765）
+./web/webapp.py --port 9000      # 换端口
+./web/webapp.py --no-open        # 不自动开浏览器
+./web/webapp.py --db other.db    # 看另一个库
+```
+
+- 左侧按**账号 / 类型 / 排序**筛选，顶部搜索标题与正文（按 `/` 聚焦搜索框）
+- 详情页渲染 Markdown 正文，图片走 `/img/<sha1>`，直接从 `images` 表的 BLOB 出，不落盘
+- 连接上就 `PRAGMA query_only=1`，**页面怎么点都不会改库**；默认只监听 127.0.0.1
 
 ---
 
@@ -109,6 +129,21 @@ v1 的形态是「每个归档项目自带一套 `_tools/*.py`，再由文档教
 
 读旧项目的 `_raw/` 与 `answers|posts|pins/*.md`，把 md 正文、`.assets/` 图片、原始 JSON 灌进统一的 `data/archive.db`。
 **只读旧文件，不删不改**；迁完自动 `verify`。
+
+### 导入 docx / pdf 导出包
+
+```bash
+./zhihu_archive.py import-docs "<导出包目录>"              # 账号取文档里的作者名
+./zhihu_archive.py import-docs "<导出包目录>" -t <token>    # 指定账号
+./zhihu_archive.py import-docs "<导出包目录>" --dry-run     # 只解析与判重，不写库
+```
+
+支持 `知乎文章/*.docx`、`知乎想法/**/*.docx`、`知乎问答.docx`（一个文件装多条）三种布局：
+- 纯标准库解析 docx（zip + ElementTree），不装 python-docx；同名 pdf 视为排版副本忽略
+- 文档里有「知乎链接」就用真实 id/URL，没有则生成稳定合成 id（`doc-<sha1 前 12 位>`）
+- 去重三重：同 id / 正文指纹（含图片 sha1）/ 同日期标题相似度 ≥0.85；跳过项逐条打印原因
+- 图片按 sha1 入 BLOB，正文引用改写为 `zhimg:<sha1>.<ext>`；导入后自动 `stats` + `verify`
+- 可重复执行：同一目录第二次跑应显示「将导入 0 条」
 
 ### 查询
 
@@ -182,6 +217,7 @@ v1 的形态是「每个归档项目自带一套 `_tools/*.py`，再由文档教
 
 ## 版本
 
+- **3.1.0** — 新增 `web/` 网页阅读站（Flask）：账号/类型/排序筛选、全文搜索、Markdown 详情、图片直接从 BLOB 出，只读访问；`update` 支持 `--all` 跨账号批量更新；新增 `import-docs` 直接导入 docx/pdf 导出包（标准库解析、按 id/正文/标题三重去重）
 - **3.0.0** — 从「技能」形态改为独立脚本程序：平铺目录、自带 `.venv`、单库多账号（`items.owner`）、新增 `accounts`、跨账号 `search`
 - **2.0.0** — 收敛为单一 CLI；内容全部入库 SQLite；新增 `import` 迁移、`search`/`show`、`--dry-run`、8 项校验
 - **1.1.0** — 增量更新（`refresh_ids.py` + `incremental_update.py`）

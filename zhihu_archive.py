@@ -497,6 +497,35 @@ def cmd_import(args):
     return EXIT_OK if v["ok"] else EXIT_VERIFY
 
 
+def cmd_import_docs(args):
+    """把 docx/pdf 导出包导入库（纯本地解析，不需要 cookie）。"""
+    from zha_import_docx import run as docs_run, refresh_member
+
+    root = os.path.abspath(args.path)
+    if not os.path.isdir(root):
+        raise core.UsageError(f"目录不存在：{root}")
+    proj = core.Project(root, "", "", db_path=args.db)
+    proj.create_db = True
+    # 账号：-t 显式指定；否则先用文档里的作者名，再退回目录名
+    owner = (args.token or "").strip()
+    if not owner:
+        docs = __import__("zha_import_docx").collect(root, quiet=True)
+        from collections import Counter
+        names = Counter(d.get("author") for d in docs if d.get("author"))
+        owner = (names.most_common(1)[0][0] if names
+                 else os.path.basename(root.rstrip("/")))
+        log(f"[info] 未指定 -t，用作者名作为账号：{owner}")
+    proj.token = owner
+    log(f"[import-docs] {root}\n              → 账号 {owner} 入库 {proj.db_path}")
+    res = docs_run(proj, root, dry_run=args.dry_run, name=owner)
+    if args.dry_run:
+        return EXIT_OK
+    from zha_verify import stats, verify
+    stats(proj)
+    v = verify(proj)
+    return EXIT_OK if v["ok"] else EXIT_VERIFY
+
+
 def cmd_set_cookie(args):
     proj = resolve_project(args.project, args.token, open_cookie(args))
     ck = open_cookie(args) or input("粘贴整行 Cookie（k=v; k=v）后回车：").strip()
@@ -539,7 +568,7 @@ def build_parser():
   ./zhihu_archive.py show    2097100759204630718
 """)
     ap.add_argument("--version", action="version",
-                    version=f"zhihu-user-archive {core.TOOL_VERSION}")
+                    version=f"zha_user_archive_tool {core.TOOL_VERSION}")
     sub = ap.add_subparsers(dest="cmd", metavar="<子命令>")
 
     p = sub.add_parser("init", parents=[common], help="初始化项目与数据库")
@@ -599,6 +628,13 @@ def build_parser():
     p.add_argument("legacy", nargs="?", help="旧项目目录（含 _raw/ 与 answers/）")
     p.add_argument("--dry-run", action="store_true", help="只统计不写库")
     p.set_defaults(func=cmd_import)
+
+    p = sub.add_parser("import-docs", parents=[common],
+                       help="导入 docx/pdf 导出包（文章/想法/问答）")
+    p.add_argument("path", help="导出包目录（含 知乎文章/ 知乎想法/ 知乎问答.docx）")
+    p.add_argument("--db", help="指定数据库（默认 ./data/archive.db）")
+    p.add_argument("--dry-run", action="store_true", help="只解析与判重，不写库")
+    p.set_defaults(func=cmd_import_docs)
 
     p = sub.add_parser("accounts", parents=[common], help="列出库里所有账号")
     p.set_defaults(func=cmd_accounts)

@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}{{ item.title }} · 知乎归档{% endblock %}
+
+{% block content %}
+<a class="back" href="{{ back or url_for('index') }}">← 返回列表</a>
+
+<article class="doc">
+  <div class="doc-head">
+    <span class="badge b-{{ item.kind }}">{{ item.kind_cn }}</span>
+    {% if item.status == 'gone' %}<span class="badge b-gone">已在知乎消失</span>{% endif %}
+    {% if item.repin_from %}<span class="badge b-repin">转发自 {{ item.repin_from }}</span>{% endif %}
+  </div>
+
+  <h1>{{ item.title }}</h1>
+
+  <div class="doc-meta">
+    <span class="who">{{ item.owner_name }}</span>
+    <span class="sep">·</span>
+    <span>{{ item.created | dt }}</span>
+    {% if item.updated and item.updated != item.created %}
+      <span class="sep">·</span><span class="muted">更新 {{ item.updated | dt }}</span>
+    {% endif %}
+    <span class="sep">·</span><span class="fig">▲ {{ item.voteup | num }}</span>
+    <span class="sep">·</span><span class="fig">💬 {{ item.comments | num }}</span>
+    <span class="sep">·</span><span class="fig">{{ item.chars | num }} 字</span>
+    {% if item.url %}
+      <span class="sep">·</span><a class="origin" href="{{ item.url }}" target="_blank" rel="noopener">知乎原文 ↗</a>
+    {% endif %}
+  </div>
+
+  {% if item.headline %}
+  <p class="headline">{{ item.headline }}</p>
+  {% endif %}
+
+  <div class="doc-body">
+    {% if item.body %}{{ item.body | safe }}{% else %}<p class="muted">（正文未入库）</p>{% endif %}
+  </div>
+
+  <footer class="doc-foot">
+    <span class="faint">内容 ID {{ item.id }}</span>
+    {% if item.images %}<span class="faint">· 引用图片 {{ item.images | length }} 张</span>{% endif %}
+  </footer>
+</article>
+{% endblock %}

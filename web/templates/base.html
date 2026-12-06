@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}知乎归档{% endblock %}</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="{{ url_for('index') }}">
+    <span class="dot"></span>知乎归档
+  </a>
+  <form class="search" action="{{ url_for('index') }}" method="get" role="search">
+    <input type="search" name="q" value="{{ f.q }}" placeholder="搜索标题与正文…  （按 / 聚焦）"
+           autocomplete="off" spellcheck="false">
+    {% if f.owner %}<input type="hidden" name="owner" value="{{ f.owner }}">{% endif %}
+    {% if f.kind %}<input type="hidden" name="kind" value="{{ f.kind }}">{% endif %}
+    {% if f.sort and f.sort != 'created' %}<input type="hidden" name="sort" value="{{ f.sort }}">{% endif %}
+    <button type="submit">搜索</button>
+  </form>
+  <div class="stat">{{ stats.total }} 条 · {{ stats.mb }}</div>
+</header>
+
+<div class="layout">
+  <aside class="side">
+    <nav class="side-block">
+      <h2>账号</h2>
+      {% for a in accounts %}
+      <a class="pill {{ 'on' if a.active }}" href="{{ a.href }}">
+        <span class="pill-name">{{ a.name }}</span><b>{{ a.n }}</b>
+      </a>
+      {% endfor %}
+    </nav>
+
+    <nav class="side-block">
+      <h2>类型</h2>
+      {% for k in kinds %}
+      <a class="pill {{ 'on' if k.active }}" href="{{ k.href }}">
+        <span class="pill-name">{{ k.label }}</span><b>{{ k.n }}</b>
+      </a>
+      {% endfor %}
+    </nav>
+
+    <nav class="side-block">
+      <h2>排序</h2>
+      {% for s in sorts %}
+      <a class="pill small {{ 'on' if s.active }}" href="{{ s.href }}">{{ s.label }}</a>
+      {% endfor %}
+    </nav>
+  </aside>
+
+  <main class="main">
+    {% block content %}{% endblock %}
+  </main>
+</div>
+
+<script>
+  // 按 / 跳到搜索框，Esc 取消焦点
+  const box = document.querySelector('.search input[type=search]');
+  document.addEventListener('keydown', e => {
+    if (e.key === '/' && document.activeElement !== box) { e.preventDefault(); box.focus(); }
+    if (e.key === 'Escape') { box.blur(); }
+  });
+</script>
+</body>
+</html>

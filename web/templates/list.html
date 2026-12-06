@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}{% if f.q %}{{ f.q }} · {% endif %}知乎归档{% endblock %}
+
+{% block content %}
+<div class="bar">
+  <div class="bar-left">
+    {% if f.q %}
+      <span class="kw">「{{ f.q }}」</span> 命中 <b>{{ stats.matched }}</b> 条
+      <a class="clear" href="{{ url_for('index', owner=f.owner or None, kind=f.kind or None) }}">清除</a>
+    {% else %}
+      共 <b>{{ stats.matched }}</b> 条
+    {% endif %}
+  </div>
+  {% if pages > 1 %}
+  <div class="bar-right">第 {{ page }} / {{ pages }} 页</div>
+  {% endif %}
+</div>
+
+{% if not items %}
+<div class="empty">
+  <p>没有匹配的内容。</p>
+  <p class="hint">换个关键词，或点左侧「全部账号 / 全部类型」回到全量列表。</p>
+</div>
+{% else %}
+<div class="cards">
+  {% for it in items %}
+  <a class="card" href="{{ it.href }}">
+    <div class="card-head">
+      <span class="badge b-{{ it.kind }}">{{ it.kind_cn }}</span>
+      <span class="who">{{ it.owner }}</span>
+      <span class="sep">·</span>
+      <time>{{ it.created | dt }}</time>
+      <span class="grow"></span>
+      <span class="fig">▲ {{ it.voteup | num }}</span>
+      <span class="fig">💬 {{ it.comments | num }}</span>
+      <span class="fig">{{ it.chars | num }} 字</span>
+    </div>
+    <h3>{{ it.title }}</h3>
+    {% if it.snip %}<p class="snip">{{ it.snip | safe }}</p>{% endif %}
+  </a>
+  {% endfor %}
+</div>
+
+{% if pages > 1 %}
+<nav class="pager">
+  {% if prev %}<a class="pg" href="{{ prev }}">← 上一页</a>{% else %}<span class="pg off">← 上一页</span>{% endif %}
+  <span class="pg-info">{{ page }} / {{ pages }}</span>
+  {% if next %}<a class="pg" href="{{ next }}">下一页 →</a>{% else %}<span class="pg off">下一页 →</span>{% endif %}
+</nav>
+{% endif %}
+{% endif %}
+{% endblock %}

@@ -19,9 +19,14 @@ echo "[setup] 自检..."
 "$VENV/bin/python" - <<'EOF'
 import bs4, lxml, markdownify, requests
 print(f"  requests {requests.__version__} / bs4 {bs4.__version__} / lxml {lxml.__version__} / markdownify ok")
+try:
+    import flask, markdown
+    print(f"  flask {flask.__version__} / markdown {markdown.__version__}（网页阅读可用）")
+except ImportError:
+    print("  flask / markdown 缺失：只影响 ./web/webapp.py 网页阅读")
 EOF
 
-chmod +x zhihu_archive.py refresh_ids.py incremental_update.py
+chmod +x zhihu_archive.py refresh_ids.py incremental_update.py web/webapp.py
 mkdir -p data
 
 echo "[setup] 完成"
