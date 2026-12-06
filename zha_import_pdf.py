@@ -157,8 +157,10 @@ def ensure_ocr():
     p = subprocess.run(["tesseract", "--list-langs"], capture_output=True)
     langs = p.stdout.decode("utf-8", "replace")
     if "chi_sim" not in langs:
-        raise UsageError("tesseract 缺少 chi_sim 语言包，可下载 tessdata_fast 里的 "
-                         "chi_sim.traineddata 放进 tessdata 目录")
+        raise UsageError("tesseract 缺少 chi_sim 语言包。把 tessdata_fast 里的 "
+                         "chi_sim.traineddata 放进一个 tessdata 目录，再设置 "
+                         "TESSDATA_PREFIX=<该目录> 后重跑；例如：\n"
+                         "  TESSDATA_PREFIX=~/tessdata ./zhihu_archive.py import-pdf ...")
 
 
 def ocr_pdf(path, dpi=150, pages=None, quiet=False):
