@@ -2,6 +2,8 @@ __pycache__/
 *.pyc
 .DS_Store
 .venv/
+# 登录态（cookie/token）绝不能进版本库
+.secrets/
 data/*.db
 data/*.db-wal
 data/*.db-shm

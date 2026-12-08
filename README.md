@@ -26,8 +26,9 @@ bash setup.sh                 # 只需一次：建 .venv 并装依赖
 
 ```
 zha_user_archive_tool/
-├── zhihu_archive.py        # 唯一入口（CLI，17 个子命令）
+├── zhihu_archive.py        # 唯一入口（CLI，19 个子命令）
 ├── zha_core.py             # 定位账号 / SQLite schema / API 会话 / 错误码
+├── zha_cookie.py           # 从本机浏览器取登录 Cookie（headless Chrome + CDP，纯标准库）
 ├── zha_crawl.py            # probe / crawl / fetch / diff
 ├── zha_render.py           # HTML、想法 JSON → Markdown，图片按 sha1 入 BLOB
 ├── zha_verify.py           # 8 项校验 + stats
@@ -65,6 +66,8 @@ zha_user_archive_tool/
   - 同时在 `deleted_items` 留一条**墓碑**：以后再跑 `update` 重新枚举到它，会直接跳过，
     不会再下载回来（这是"删了就真不想再见到"的实现方式）
   - 删除是唯一会写库的入口，走独立短连接；阅读连接始终 `PRAGMA query_only=1`
+  - 删完回到**原来的页码与滚动位置**：卡片详情链接会带上 `page`，删除提交前把当前滚动位置
+    记进 `sessionStorage`（相对 `.layout` 顶部，提示条撑高页面也不会错位），跳回后自动复位
 - 除此之外**页面怎么点都不会改库**；默认只监听 127.0.0.1
 
 > 想撤销删除，只能手动删掉 `deleted_items` 里那行，再等下次 `update` 重新抓。
@@ -98,11 +101,35 @@ v1 的形态是「每个归档项目自带一套 `_tools/*.py`，再由文档教
 | Python | 3.9+，依赖 `requests` / `beautifulsoup4` / `lxml` / `markdownify` |
 | 解释器 | 用 `./zhihu_archive.py` 直接跑；缺依赖会自动切到项目 `.venv`，再缺就提示跑 `setup.sh` |
 | 网络 | 需能访问 `www.zhihu.com/api/v4` 与 `api.zhihu.com`（双通道轮换） |
-| 凭证 | 登录 Cookie `z_c0`，放 `{项目}/.secrets/cookie.txt`，或 `--cookie-file` 传 |
+| 凭证 | 登录 Cookie `z_c0`，放 `{项目}/.secrets/cookie.txt`；用 `grab-cookie` 自动取，或 `--cookie-file` 传 |
 
 ---
 
 ## 使用
+
+### 登录 Cookie（首次 / 过期后）
+
+`z_c0` 是 httpOnly，`document.cookie` 读不到；磁盘上又是加密的（Chrome 128+ 在 Linux
+上走 portal/keyring，密钥不在库文件里）。所以别手抄，让浏览器自己交出来：
+
+```bash
+./zhihu_archive.py grab-cookie
+```
+
+它会复制一份浏览器 profile **副本**（不碰你正在用的那个），用副本起一个无头 Chrome，
+再通过 CDP 的 `Storage.getCookies` 把明文读出来，只挑知乎域下 7 个必要字段写进
+`.secrets/cookie.txt`（权限 600），最后打一次 `/api/v4/me` 告诉你「登录的是谁」。
+
+| 参数 | 用途 |
+| --- | --- |
+| `--browser chrome\|chromium\|edge\|brave` | 装了多个浏览器时指定一个（默认自动探测） |
+| `--profile "Profile 1"` | 浏览器有多用户配置时指定 |
+| `--user-data-dir <目录>` | 数据目录不在默认位置时直接指过去 |
+| `--no-verify` | 跳过接口校验 |
+| `--show` | 打印明文（默认只显示掩码，方便贴日志不泄露） |
+
+Cookie 大约半年到期（到期日在输出里），届时所有命令都会报 `602 / 40362`，重跑这条命令即可。
+`grab-cookie` 只用标准库，所以就算 `setup.sh` 还没跑过、依赖缺着，它也能用。
 
 ### 首次全量
 
@@ -248,7 +275,7 @@ v1 的形态是「每个归档项目自带一套 `_tools/*.py`，再由文档教
 
 | 现象 | 原因与处理 |
 | --- | --- |
-| 602 / 40362 | Cookie 失效。浏览器登录 → 从 CDP 层取 `z_c0`（httpOnly，`document.cookie` 读不到）→ `set-cookie` |
+| 602 / 40362 | Cookie 失效。跑 `./zhihu_archive.py grab-cookie` 续期（浏览器登录着就行，不用手抄 `z_c0`） |
 | 提示「库里有多个账号，必须用 -t」 | 除 `update` 外的命令在多账号库下都要指明账号，先 `accounts` 看一眼；`update` 省略 `-t` 即更新全部 |
 | 偶发 `SSLError` / `ReadTimeout` | 网络抖动，双通道轮换 + 指数退避会自动续；连续失败才需冷却重跑 |
 | 中断了怎么办 | 原命令直接重跑。枚举进度在 `harvest_state`，正文按 `content_raw` 是否为空续传 |
@@ -260,6 +287,7 @@ v1 的形态是「每个归档项目自带一套 `_tools/*.py`，再由文档教
 
 ## 版本
 
+- **3.5.0** — 新增 `grab-cookie`：从本机浏览器自动取登录 Cookie。复制 profile 副本 → 无头 Chrome → CDP `Storage.getCookies` 读明文，自动挑知乎必要字段写入 `.secrets/cookie.txt`（0600）并校验登录身份；不碰正在用的 profile、明文不落日志、退出即清临时目录；纯标准库实现，缺依赖的环境也能跑
 - **3.4.0** — 网页端新增**删除**：列表卡片与详情页各一个删除按钮 → 弹窗确认 → 物理删除条目、图片引用与孤儿 BLOB；删除记入 `deleted_items` 墓碑，`update` / `import` 重新枚举时自动跳过硬删过的条目（不再下载回来）；删除走独立写连接，阅读连接仍严格只读
 - **3.3.0** — 新增 `import-odt`：把「一位作者的帖子汇编」odt 逐段拆条入库（标准库解析、图片入 BLOB、四重判重、短版本自动让位给完整版）
 - **3.2.0** — 新增 `import-pdf`：单个 pdf 入库。有文字层的按目录拆篇，纯图片的逐页 OCR、按帖子切开，带发布时间/赞数，统一与库内判重（正文指纹 / 重合度 / 标题）

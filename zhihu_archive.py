@@ -5,6 +5,7 @@
 所有账号共用一个库：./data/archive.db，靠 items.owner 区分。
 
     ./zhihu_archive.py accounts                        # 看库里有哪些账号
+    ./zhihu_archive.py grab-cookie                     # 从本机浏览器自动取登录 Cookie
     ./zhihu_archive.py init    -t <token>               # 登记账号 + 建库
     ./zhihu_archive.py run     -t <token>               # 首次全量
     ./zhihu_archive.py update                           # 增量更新（多账号库自动全量更新）
@@ -598,6 +599,38 @@ def cmd_set_cookie(args):
     log(f"[set-cookie] 验证通过（{j.get('name')}），已写入 {proj.cookie_path()}")
 
 
+def cmd_grab_cookie(args):
+    """从本机浏览器自动取 z_c0（httpOnly，手抄很麻烦）。"""
+    import zha_cookie
+
+    say = (lambda *a, **k: None) if args.quiet else log
+    cookies, meta = zha_cookie.read_cookies(
+        user_data_dir=args.user_data_dir, browser=args.browser,
+        profile=args.profile, port=args.port, timeout=args.timeout)
+    say(f"[grab-cookie] {meta['browser']} · {meta['profile']}"
+        f"（{meta['dir']}）共读到 {meta['total']} 条 cookie")
+
+    line, info = zha_cookie.build_cookie_line(cookies)
+    say(f"[grab-cookie] 知乎字段 {len(info['fields'])} 个：{', '.join(info['fields'])}")
+    say(f"[grab-cookie] z_c0 {info['z_c0_len']} 字节，前缀 {info['z_c0_prefix']}…，"
+        f"到期 {info['expires']}")
+
+    if not args.no_verify:
+        j = zha_cookie.verify(line)
+        say(f"[grab-cookie] 验证通过：{j.get('name')}（{j.get('url_token')}）")
+
+    root = os.path.abspath(args.project) if args.project else core.TOOL_ROOT
+    proj = core.Project(root, args.token or "", line)
+    existed = bool(core.read_cookie_file(proj.cookie_path()))
+    proj.save_cookie(line)
+    log(f"[grab-cookie] {'已覆盖' if existed else '已写入'} {proj.cookie_path()}（权限 600）")
+    if args.show:
+        log(line)
+    else:
+        say("[grab-cookie] 明文未打印；要看就加 --show")
+    return EXIT_OK
+
+
 # ---------------------------------------------------------------- 参数
 
 def build_parser():
@@ -615,6 +648,8 @@ def build_parser():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""示例（数据库固定为 ./data/archive.db，所有账号共用）：
   ./zhihu_archive.py accounts                              # 看库里有哪些账号
+  ./zhihu_archive.py grab-cookie                           # 从本机浏览器取登录 Cookie
+  ./zhihu_archive.py grab-cookie --browser edge            # 浏览器有多个时指定一个
   ./zhihu_archive.py init    -t 31-84-60-18-88 --cookie-file <cookie>
   ./zhihu_archive.py run     -t 31-84-60-18-88             # 首次全量
   ./zhihu_archive.py update                                 # 多账号库：全部更新
@@ -718,6 +753,19 @@ def build_parser():
 
     p = sub.add_parser("set-cookie", parents=[common], help="更新登录 Cookie")
     p.set_defaults(func=cmd_set_cookie)
+
+    p = sub.add_parser("grab-cookie", parents=[common],
+                       help="从本机浏览器自动取登录 Cookie（免手抄 z_c0）")
+    p.add_argument("--browser", choices=["chrome", "chromium", "edge", "brave"],
+                   help="指定浏览器（默认自动探测已登录的那个）")
+    p.add_argument("--profile", default="Default",
+                   help='浏览器配置名（默认 Default；多用户可试 "Profile 1"）')
+    p.add_argument("--user-data-dir", help="直接指定浏览器用户数据目录")
+    p.add_argument("--port", type=int, default=0, help="调试端口（默认自动挑空闲端口）")
+    p.add_argument("--timeout", type=int, default=60, help="等浏览器起来的秒数（默认 60）")
+    p.add_argument("--no-verify", action="store_true", help="跳过登录态接口校验")
+    p.add_argument("--show", action="store_true", help="打印 cookie 明文（默认只显示掩码）")
+    p.set_defaults(func=cmd_grab_cookie)
     return ap
 
 
@@ -728,7 +776,9 @@ def main(argv=None):
         ap.print_help()
         return EXIT_USAGE
     try:
-        core.ensure_runtime()
+        # grab-cookie 只用标准库：缺依赖时也得能跑，否则「取 cookie」这一步先卡死
+        if args.cmd != "grab-cookie":
+            core.ensure_runtime()
         return args.func(args) or EXIT_OK
     except ZhaError as e:
         log(f"\n[{type(e).__name__}] {e}")

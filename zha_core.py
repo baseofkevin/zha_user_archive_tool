@@ -25,7 +25,7 @@ import sqlite3
 import sys
 import time
 
-TOOL_VERSION = "3.4.0"
+TOOL_VERSION = "3.5.0"
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
@@ -259,11 +259,12 @@ def resolve_project(path=None, token=None, cookie=None, need_cookie=True,
                 break
     if not ck and need_cookie:
         raise UsageError(
-            "缺登录 Cookie。回答/文章接口必须登录态：\n"
-            "  1) 浏览器登录知乎\n"
-            "  2) 从 CDP 层取 z_c0（httpOnly，document.cookie 读不到）\n"
-            f"  3) 整行 `k=v; k=v` 存入 {os.path.join(root, COOKIE_REL)}\n"
-            "  或本命令传 --cookie-file <文件>")
+            "缺登录 Cookie。回答/文章接口必须登录态。\n"
+            "最省事的做法：在浏览器里登录好知乎，然后跑\n"
+            "    ./zhihu_archive.py grab-cookie\n"
+            "它会把本机浏览器里的 z_c0 自动取出来存好（headless Chrome + CDP）。\n"
+            "也可手动指路：z_c0 是 httpOnly，document.cookie 读不到，需从 DevTools 复制整行\n"
+            f"`k=v; k=v` 存入 {os.path.join(root, COOKIE_REL)}，或用 --cookie-file <文件> 传入")
 
     return Project(root, tok, ck or "", db_path=db_path)
 
@@ -719,8 +720,8 @@ class Zhihu:
                         code = err.get("code") if isinstance(err, dict) else err
                         msg = err.get("message") if isinstance(err, dict) else ""
                         if str(code) in ("602", "40362", "10003"):
-                            raise AuthError(f"登录态失效（{code} {msg}）：重新扫码取 z_c0 后"
-                                            f"用 `set-cookie` 更新")
+                            raise AuthError(f"登录态失效（{code} {msg}）："
+                                            f"跑 `./zhihu_archive.py grab-cookie` 续期")
                         if not quiet:
                             log(f"    [业务错 {code}] {msg} 重试 ({i+1}/{retries})")
                     else:
