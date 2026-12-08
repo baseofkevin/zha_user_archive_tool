@@ -551,6 +551,39 @@ def cmd_import_pdf(args):
     return EXIT_OK if v["ok"] else EXIT_VERIFY
 
 
+def cmd_import_odt(args):
+    """把 odt 汇编（一条内容一段）导入库：纯本地解析，不需要 cookie。"""
+    from zha_import_odt import run as odt_run
+
+    paths = []
+    for p in args.paths:
+        p = os.path.abspath(p)
+        if os.path.isdir(p):
+            paths += [os.path.join(p, f) for f in sorted(os.listdir(p))
+                      if f.lower().endswith(".odt")]
+        elif os.path.isfile(p):
+            paths.append(p)
+        else:
+            raise core.UsageError(f"文件或目录不存在：{p}")
+    if not paths:
+        raise core.UsageError("没找到 .odt 文件")
+
+    proj = core.Project(os.path.dirname(paths[0]), "", "", db_path=args.db)
+    proj.create_db = True
+    owner = (args.token or "").strip()
+    log(f"[import-odt] {len(paths)} 个文件\n              → 入库 {proj.db_path}" +
+        (f"（账号 {owner}）" if owner else "（账号取文档里的作者名）"))
+    res = odt_run(proj, paths, dry_run=args.dry_run, kind=args.kind, owner=owner)
+    if args.dry_run:
+        return EXIT_OK
+    from zha_verify import stats, verify
+    for p, who, _n, _k, _s in res["report"]:
+        proj.token = who
+        stats(proj)
+    v = verify(proj)
+    return EXIT_OK if v["ok"] else EXIT_VERIFY
+
+
 def cmd_set_cookie(args):
     proj = resolve_project(args.project, args.token, open_cookie(args))
     ck = open_cookie(args) or input("粘贴整行 Cookie（k=v; k=v）后回车：").strip()
@@ -670,6 +703,15 @@ def build_parser():
     p.add_argument("--pages", help='只处理这些页，如 "49-52"（OCR 调试用）')
     p.add_argument("--dpi", type=int, default=150, help="OCR 渲染 DPI（默认 150）")
     p.set_defaults(func=cmd_import_pdf)
+
+    p = sub.add_parser("import-odt", parents=[common],
+                       help="导入 odt 汇编（一条内容一段，自动判重）")
+    p.add_argument("paths", nargs="+", help="odt 文件或含 odt 的目录")
+    p.add_argument("--db", help="指定数据库（默认 ./data/archive.db）")
+    p.add_argument("--dry-run", action="store_true", help="只解析与判重，不写库")
+    p.add_argument("-k", "--kind", choices=KINDS, default="article",
+                   help="统一记为哪种类型（默认 article）")
+    p.set_defaults(func=cmd_import_odt)
 
     p = sub.add_parser("accounts", parents=[common], help="列出库里所有账号")
     p.set_defaults(func=cmd_accounts)

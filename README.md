@@ -33,6 +33,7 @@ zha_user_archive_tool/
 ├── zha_verify.py           # 8 项校验 + stats
 ├── zha_import.py           # 旧 md 项目 → 数据库迁移
 ├── zha_import_docx.py      # docx 导出包 → 数据库（标准库解析 + 判重）
+├── zha_import_odt.py       # odt 汇编 → 数据库（逐段拆条 + 判重）
 ├── zha_import_pdf.py       # 单个 pdf → 数据库（文字版拆篇 / 图片版 OCR 切帖）
 ├── refresh_ids.py          # 兼容壳 → crawl --force
 ├── incremental_update.py   # 兼容壳 → update / diff / verify
@@ -146,6 +147,23 @@ v1 的形态是「每个归档项目自带一套 `_tools/*.py`，再由文档教
 - 图片按 sha1 入 BLOB，正文引用改写为 `zhimg:<sha1>.<ext>`；导入后自动 `stats` + `verify`
 - 可重复执行：同一目录第二次跑应显示「将导入 0 条」
 
+### 导入 odt 汇编
+
+```bash
+./zhihu_archive.py import-odt "<文件.odt>"                     # 账号取文档首行的作者名
+./zhihu_archive.py import-odt "<目录>"                         # 目录下所有 odt 一起导
+./zhihu_archive.py import-odt "<文件.odt>" -t <token>          # 指定账号
+./zhihu_archive.py import-odt "<文件.odt>" -k pin              # 统一记为想法（默认 article）
+./zhihu_archive.py import-odt "<文件.odt>" --dry-run           # 只解析与判重
+```
+
+- 面向「一位作者的帖子汇编」：首行是作者名（当作账号），之后**一段一条内容**；段内图片按 sha1 入 BLOB，正文引用写 `zhimg:<sha1>.<ext>`
+- 单独占一段的图片会并入相邻正文段，不会多出「只有一张图」的空条目
+- 文档里没有日期和原文链接：`created` 留空，标题取首句（最多 60 字，优先在句末 / 逗号处断开）
+- 合成 id 为 `odt-<正文 sha1 前 12 位>`，可重复执行；判重四重：同 ID / 正文指纹 / 一段被已有正文包含 / 相似度 ≥0.85（同账号内）
+- **谁更完整以长的为准**：库里或本批只存了开头一小段时，完整版照常入库，并把本批那条短版本换掉
+- 同一文件重跑应显示「将导入 0 条」
+
 ### 导入单个 pdf（导出稿 / 截屏集）
 
 ```bash
@@ -233,6 +251,7 @@ v1 的形态是「每个归档项目自带一套 `_tools/*.py`，再由文档教
 
 ## 版本
 
+- **3.3.0** — 新增 `import-odt`：把「一位作者的帖子汇编」odt 逐段拆条入库（标准库解析、图片入 BLOB、四重判重、短版本自动让位给完整版）
 - **3.2.0** — 新增 `import-pdf`：单个 pdf 入库。有文字层的按目录拆篇，纯图片的逐页 OCR、按帖子切开，带发布时间/赞数，统一与库内判重（正文指纹 / 重合度 / 标题）
 - **3.1.0** — 新增 `web/` 网页阅读站（Flask）：账号/类型/排序筛选、全文搜索、Markdown 详情、图片直接从 BLOB 出，只读访问；`update` 支持 `--all` 跨账号批量更新；新增 `import-docs` 直接导入 docx/pdf 导出包（标准库解析、按 id/正文/标题三重去重）
 - **3.0.0** — 从「技能」形态改为独立脚本程序：平铺目录、自带 `.venv`、单库多账号（`items.owner`）、新增 `accounts`、跨账号 `search`
