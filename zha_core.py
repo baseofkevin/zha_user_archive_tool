@@ -25,7 +25,7 @@ import sqlite3
 import sys
 import time
 
-TOOL_VERSION = "3.3.0"
+TOOL_VERSION = "3.4.0"
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
@@ -324,6 +324,21 @@ CREATE TABLE IF NOT EXISTS item_images (
 
 CREATE INDEX IF NOT EXISTS idx_item_images_sha ON item_images(sha1);
 
+-- 用户主动删除的墓碑：条目从 items 物理删除后仍留一行，防止下次 update/import
+-- 重新枚举到又抓回来。恢复只能手动删这行（有意为之：删除=真的不想再见到它）
+CREATE TABLE IF NOT EXISTS deleted_items (
+  owner TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL,
+  id TEXT NOT NULL,
+  title TEXT,
+  url TEXT,
+  deleted_at TEXT,
+  note TEXT,
+  PRIMARY KEY (owner, kind, id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_deleted_items ON deleted_items(owner, kind);
+
 CREATE TABLE IF NOT EXISTS harvest_state (
   owner TEXT NOT NULL DEFAULT '',     -- 每个账号的枚举进度必须独立
   kind TEXT NOT NULL,
@@ -448,6 +463,66 @@ def counts(con, owner=None, include_gone=False):
     return {k: d.get(k, 0) for k in KINDS}
 
 
+# ---------------------------------------------------------------- 主动删除（墓碑）
+
+def is_deleted(con, owner, kind, iid):
+    """这一条是否被用户主动删掉过（有墓碑）。"""
+    return con.execute(
+        "SELECT 1 FROM deleted_items WHERE owner=? AND kind=? AND id=?",
+        (owner or "", kind, str(iid))).fetchone() is not None
+
+
+def deleted_ids(con, owner, kind):
+    """该账号某类型的全部墓碑 ID，枚举时一次性取出来比对，避免逐条查库。"""
+    return {r["id"] for r in con.execute(
+        "SELECT id FROM deleted_items WHERE owner=? AND kind=?",
+        (owner or "", kind))}
+
+
+def prune_orphan_images(con):
+    """删掉不再被任何条目引用的图片 BLOB，返回释放的字节数。"""
+    row = con.execute(
+        "SELECT COUNT(*) c, COALESCE(SUM(size), 0) s FROM images "
+        "WHERE NOT EXISTS (SELECT 1 FROM item_images ii WHERE ii.sha1 = images.sha1)"
+    ).fetchone()
+    if row["c"]:
+        con.execute("DELETE FROM images WHERE NOT EXISTS "
+                    "(SELECT 1 FROM item_images ii WHERE ii.sha1 = images.sha1)")
+        con.commit()
+    return row["s"] or 0
+
+
+def delete_item(con, owner, kind, iid, note="web"):
+    """用户主动删除一条内容：正文/元数据/图片引用一起清，并留下墓碑。
+
+    墓碑是「更新时不再下载」的唯一依据 —— 条目行已经不存在了，光删行的话
+    下次 update 重新枚举会照原样抓回来。owner 以库里这条的实际归属为准。
+    返回 {"kind","id","title","owner","images"}（图片为释放字节数），
+    条目本就不存在时返回 None。
+    """
+    iid = str(iid)
+    r = con.execute("SELECT owner, title, url FROM items WHERE kind=? AND id=?",
+                    (kind, iid)).fetchone()
+    if r is None:
+        return None
+    who = r["owner"] or (owner or "")
+    title = r["title"] or ""
+    con.execute("DELETE FROM item_images WHERE kind=? AND id=?", (kind, iid))
+    con.execute("DELETE FROM items WHERE kind=? AND id=?", (kind, iid))
+    # 快照里也清掉，否则下次 diff 会把它当成「在知乎消失了」再报一遍
+    con.execute("DELETE FROM items_snapshot WHERE kind=? AND id=?", (kind, iid))
+    con.execute("""
+        INSERT INTO deleted_items(owner,kind,id,title,url,deleted_at,note)
+        VALUES(?,?,?,?,?,?,?)
+        ON CONFLICT(owner,kind,id) DO UPDATE SET
+          title=excluded.title, url=excluded.url,
+          deleted_at=excluded.deleted_at, note=excluded.note
+    """, (who, kind, iid, title, r["url"], now(), note))
+    con.commit()
+    freed = prune_orphan_images(con)
+    return {"kind": kind, "id": iid, "title": title, "owner": who, "images": freed}
+
+
 # ---------------------------------------------------------------- 时间/字段归一
 
 def ts(v):
@@ -535,8 +610,11 @@ def upsert_item(con, owner, kind, row, run_id, content_kind=None, content_raw=No
     """枚举阶段写元数据：记录 seen_run（本次枚举见到过），不覆盖正文。
 
     正文只在「库里没有」或「内容真的变了」时更新，避免每次枚举把渲染结果冲掉。
-    返回 True 表示这是新条目。
+    返回 True 表示这是新条目；False 已存在；None 表示用户在网页上删过这条
+    （有墓碑），本次直接跳过 —— 调用方不要把它算进「新增」。
     """
+    if is_deleted(con, owner, kind, row["id"]):
+        return None
     old = con.execute("SELECT content_raw, content_kind FROM items WHERE kind=? AND id=?",
                       (kind, row["id"])).fetchone()
     exists = old is not None

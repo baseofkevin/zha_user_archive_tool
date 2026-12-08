@@ -14,8 +14,8 @@ import json
 import random
 import time
 
-from zha_core import (AuthError, KIND_CN, KINDS, Zhihu, counts, log, norm_item,
-                     now, pin_payload, upsert_item, update_item_meta)
+from zha_core import (AuthError, KIND_CN, KINDS, Zhihu, counts, deleted_ids, log,
+                     norm_item, now, pin_payload, upsert_item, update_item_meta)
 
 # 每种内容的枚举规格；limit 同时是 offset 步长（文章必须 20）
 SPEC = {
@@ -122,7 +122,7 @@ def crawl(proj, kinds=None, force=False, run_id=None, max_pages=200, quiet=False
                             (proj.token, kind, st["run_id"])).fetchone()["c"]
             if not quiet:
                 log(f"[{kind}] 已枚举完成（{n} 条），跳过。要重拉用 --force")
-            out[kind] = {"seen": n, "totals": st["totals"], "done": True}
+            out[kind] = {"seen": n, "totals": st["totals"], "done": True, "skipped": 0}
             continue
         if not st["run_id"] or st["run_id"] != run_id:
             if st["done"] or force or run_id is None:
@@ -131,6 +131,8 @@ def crawl(proj, kinds=None, force=False, run_id=None, max_pages=200, quiet=False
             st["run_id"] = run_id
 
         pages = 0
+        tomb = deleted_ids(con, proj.token, kind)    # 用户在网页上删掉的，不抓回来
+        skipped = 0
         while not st["done"] and pages < max_pages:
             pages += 1
             params = {"limit": spec["limit"], "offset": st["offset"]}
@@ -147,10 +149,13 @@ def crawl(proj, kinds=None, force=False, run_id=None, max_pages=200, quiet=False
             if st["totals"] is None:
                 st["totals"] = pg.get("totals")
 
-            new = 0
+            new, page_skip = 0, 0
             for d in data:
                 row = norm_item(kind, d)
                 if not row["id"] or row["id"] == "None":
+                    continue
+                if row["id"] in tomb:
+                    page_skip += 1
                     continue
                 ck, craw = None, None
                 if kind == "pin" and (d.get("content") is not None
@@ -161,14 +166,16 @@ def crawl(proj, kinds=None, force=False, run_id=None, max_pages=200, quiet=False
                                      content_kind=ck, content_raw=craw)
                 if is_new:
                     new += 1
+            skipped += page_skip
             con.commit()
 
-            st["dry"] = st["dry"] + 1 if new == 0 else 0
+            # 整页都是已删内容时不算「空转」，否则连删几页会把枚举提前判成结束
+            st["dry"] = st["dry"] + 1 if (new == 0 and page_skip == 0) else 0
             st["offset"] += spec["limit"]
             seen = con.execute("SELECT COUNT(*) c FROM items "
                                "WHERE owner=? AND kind=? AND seen_run=?",
                                (proj.token, kind, st["run_id"])).fetchone()["c"]
-            reached = bool(st["totals"]) and seen >= st["totals"] * 0.985
+            reached = bool(st["totals"]) and (seen + skipped) >= st["totals"] * 0.985
             st["done"] = bool(st["dry"] >= 4 or reached or not data
                               or (pg.get("is_end") and new == 0))
             _state_put(con, st)
@@ -183,9 +190,11 @@ def crawl(proj, kinds=None, force=False, run_id=None, max_pages=200, quiet=False
                            (proj.token, kind, st["run_id"])).fetchone()["c"]
         if not quiet:
             log(f"[{kind}] 枚举完成：唯一 {seen} / 账面 {st['totals']}"
+                + (f"（其中 {skipped} 条你已删除，跳过不抓）" if skipped else "")
                 + ("（账面数含缓存延迟与已删/私有内容，差几条属正常）"
-                   if st["totals"] and seen < st["totals"] else ""))
-        out[kind] = {"seen": seen, "totals": st["totals"], "done": bool(st["done"])}
+                   if st["totals"] and seen + skipped < st["totals"] else ""))
+        out[kind] = {"seen": seen, "totals": st["totals"],
+                     "done": bool(st["done"]), "skipped": skipped}
     return out
 
 

@@ -7,15 +7,19 @@
     ./web/webapp.py --no-open            # 不自动开浏览器
     ./web/webapp.py --db 其它库.db        # 看别的库
 
-只读访问：连接上就 `PRAGMA query_only=1`，页面怎么点都不会改库。
+阅读全程只读：浏览连接一上来就 `PRAGMA query_only=1`，翻页搜索都不会改库。
+唯一的写入口是「删除」—— 用一条独立的短连接（打开→删→关），删完立刻关掉；
+删除会在 deleted_items 里留墓碑，之后 update 重新枚举也不会把它抓回来。
 图片从 images 表的 BLOB 直接出，不落盘、不依赖原项目目录。
 """
 from __future__ import annotations
 
 import argparse
+import hmac
 import html
 import os
 import re
+import secrets
 import sqlite3
 import sys
 import threading
@@ -23,12 +27,16 @@ import time
 import webbrowser
 
 import markdown
-from flask import (Flask, Response, abort, g, render_template, request,
-                   url_for)
+from flask import (Flask, Response, abort, flash, g, redirect, render_template,
+                   request, session, url_for)
 
 HERE = os.path.dirname(os.path.abspath(__file__))     # .../web
 ROOT = os.path.dirname(HERE)                          # 工具根目录
 DB_PATH = os.path.join(ROOT, "data", "archive.db")
+
+if ROOT not in sys.path:                # 复用 CLI 的删除实现（墓碑 + 图片清理）
+    sys.path.insert(0, ROOT)
+import zha_core                                          # noqa: E402
 
 KINDS = ("answer", "article", "pin")
 KIND_CN = {"answer": "回答", "article": "文章", "pin": "想法"}
@@ -42,6 +50,9 @@ app = Flask(__name__,
             template_folder=os.path.join(HERE, "templates"),
             static_folder=os.path.join(HERE, "static"))
 app.config["JSON_AS_ASCII"] = False
+# flash 提示要靠 session。本地单用户站点，启动时随机生成即可，
+# 重启后旧提示失效无影响；要用固定值可设 ZHA_WEB_SECRET。
+app.secret_key = os.environ.get("ZHA_WEB_SECRET") or secrets.token_hex(32)
 
 
 # ---------------------------------------------------------------- 数据库
@@ -57,6 +68,14 @@ def db():
     if "db" not in g:
         g.db = connect()
     return g.db
+
+
+def connect_rw():
+    """删除专用的写连接：用完即关，阅读连接永远保持只读。
+
+    走 zha_core.connect：顺带把表结构补齐（老库首次删除会自动加 deleted_items）。
+    """
+    return zha_core.connect(DB_PATH)
 
 
 @app.teardown_appcontext
@@ -109,6 +128,34 @@ app.jinja_env.filters["num"] = lambda v: "—" if v is None else f"{v:,}"
 
 def human_size(n: int) -> str:
     return f"{n / 1024 / 1024:.0f} MB"
+
+
+# ---------------------------------------------------------------- 删除表单的防伪
+
+def csrf_token() -> str:
+    t = session.get("csrf")
+    if not t:
+        t = secrets.token_urlsafe(24)
+        session["csrf"] = t
+    return t
+
+
+def _csrf_ok() -> bool:
+    """删除是破坏性操作，必须带本次会话的令牌，挡住别处页面伪造的 POST。"""
+    want = session.get("csrf") or ""
+    return bool(want) and hmac.compare_digest(want, request.form.get("csrf") or "")
+
+
+def _safe_back(v: str) -> str:
+    """回跳只认站内相对路径，避免被构造成跳去外站。"""
+    v = (v or "").strip()
+    if v.startswith("/") and not v.startswith("//") and "\\" not in v \
+            and "\n" not in v and "\r" not in v:
+        return v
+    return url_for("index")
+
+
+app.jinja_env.globals["csrf_token"] = csrf_token
 
 
 # ---------------------------------------------------------------- 视图
@@ -213,6 +260,7 @@ def index():
             # kind 是路由参数，筛选条件里同名的要摘掉，否则 url_for 撞参
             "href": url_for("detail", kind=r["kind"], iid=r["id"],
                             **{k: v for k, v in f.items() if v and k != "kind"}),
+            "del": url_for("delete_item", kind=r["kind"], iid=r["id"]),
         })
 
     accounts, kinds, sorts, all_n = _sidebar(f)
@@ -221,6 +269,7 @@ def index():
     return render_template("list.html", f=f, items=items, accounts=accounts,
                            kinds=kinds, sorts=sorts, stats=stats,
                            page=page, pages=pages,
+                           back_url=request.full_path.rstrip("?"),
                            prev=_qs(page=page - 1) if page > 1 else "",
                            next=_qs(page=page + 1) if page < pages else "")
 
@@ -250,6 +299,7 @@ def detail(kind, iid):
         "status": r["status"], "repin_from": r["repin_from"],
         "body": render_md(r["content_md"] or ""),
         "images": [{"idx": x["idx"], "sha1": x["sha1"]} for x in imgs],
+        "del": url_for("delete_item", kind=kind, iid=iid),
     }
     accounts, kinds, sorts, all_n = _sidebar(f)
     stats = {"total": all_n, "matched": all_n,
@@ -257,6 +307,38 @@ def detail(kind, iid):
     back = _qs(**{k: v for k, v in f.items() if v})
     return render_template("detail.html", f=f, item=item, accounts=accounts,
                            kinds=kinds, sorts=sorts, stats=stats, back=back)
+
+
+@app.post("/item/<kind>/<iid>/delete")
+def delete_item(kind, iid):
+    """删掉一条：库里不再有它，且以后 update 也不会再下载它。
+
+    写库用独立短连接（阅读连接始终 query_only），删完即关；
+    真正的删除逻辑在 zha_core.delete_item —— 与 CLI 共用一份，含图片清理与墓碑。
+    """
+    if kind not in KINDS:
+        abort(404)
+    back = _safe_back(request.form.get("back"))
+    if not _csrf_ok():
+        flash("页面校验令牌已失效，请刷新后重试。本次未删除任何内容。", "warn")
+        return redirect(back)
+    if not os.path.exists(DB_PATH):
+        abort(404)
+
+    con = connect_rw()
+    try:
+        res = zha_core.delete_item(con, "", kind, iid, note="web")
+    finally:
+        con.close()
+
+    if res is None:
+        flash("这条内容已经不在库里了（可能刚被删过）。", "warn")
+    else:
+        name = KIND_CN.get(kind, "内容")
+        title = (res["title"] or "").strip() or res["id"]
+        freed = f"，顺带清掉 {zha_core.human(res['images'])} 无引用图片" if res["images"] else ""
+        flash(f"已删除{name}《{title}》{freed}。后续更新不会再下载这一条。", "ok")
+    return redirect(back)
 
 
 @app.route("/img/<path:name>")

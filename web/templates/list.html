@@ -24,20 +24,29 @@
 {% else %}
 <div class="cards">
   {% for it in items %}
-  <a class="card" href="{{ it.href }}">
-    <div class="card-head">
-      <span class="badge b-{{ it.kind }}">{{ it.kind_cn }}</span>
-      <span class="who">{{ it.owner }}</span>
-      <span class="sep">·</span>
-      <time>{{ it.created | dt }}</time>
-      <span class="grow"></span>
-      <span class="fig">▲ {{ it.voteup | num }}</span>
-      <span class="fig">💬 {{ it.comments | num }}</span>
-      <span class="fig">{{ it.chars | num }} 字</span>
-    </div>
-    <h3>{{ it.title }}</h3>
-    {% if it.snip %}<p class="snip">{{ it.snip | safe }}</p>{% endif %}
-  </a>
+  <div class="card-wrap">
+    <a class="card" href="{{ it.href }}">
+      <div class="card-head">
+        <span class="badge b-{{ it.kind }}">{{ it.kind_cn }}</span>
+        <span class="who">{{ it.owner }}</span>
+        <span class="sep">·</span>
+        <time>{{ it.created | dt }}</time>
+        <span class="grow"></span>
+        <span class="fig">▲ {{ it.voteup | num }}</span>
+        <span class="fig">💬 {{ it.comments | num }}</span>
+        <span class="fig">{{ it.chars | num }} 字</span>
+      </div>
+      <h3>{{ it.title }}</h3>
+      {% if it.snip %}<p class="snip">{{ it.snip | safe }}</p>{% endif %}
+    </a>
+    <form class="del-form" method="post" action="{{ it.del }}"
+          data-title="{{ it.title }}" data-kind="{{ it.kind_cn }}">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="back" value="{{ back_url }}">
+      <button type="submit" class="del-btn"
+              title="删除这条{{ it.kind_cn }}" aria-label="删除《{{ it.title }}》">🗑</button>
+    </form>
+  </div>
   {% endfor %}
 </div>
 

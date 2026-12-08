@@ -9,6 +9,14 @@
     <span class="badge b-{{ item.kind }}">{{ item.kind_cn }}</span>
     {% if item.status == 'gone' %}<span class="badge b-gone">已在知乎消失</span>{% endif %}
     {% if item.repin_from %}<span class="badge b-repin">转发自 {{ item.repin_from }}</span>{% endif %}
+    <span class="grow"></span>
+    <form class="del-form" method="post" action="{{ item.del }}"
+          data-title="{{ item.title }}" data-kind="{{ item.kind_cn }}">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="back" value="{{ back or url_for('index') }}">
+      <button type="submit" class="del-btn del-btn-text"
+              title="删除这一篇并停止后续下载">🗑 删除本篇</button>
+    </form>
   </div>
 
   <h1>{{ item.title }}</h1>

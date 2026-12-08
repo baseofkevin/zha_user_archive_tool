@@ -22,6 +22,14 @@
   <div class="stat">{{ stats.total }} 条 · {{ stats.mb }}</div>
 </header>
 
+{% with msgs = get_flashed_messages(with_categories=true) %}
+{% if msgs %}
+<div class="flashes">
+  {% for cat, m in msgs %}<div class="flash flash-{{ cat }}">{{ m }}</div>{% endfor %}
+</div>
+{% endif %}
+{% endwith %}
+
 <div class="layout">
   <aside class="side">
     <nav class="side-block">
@@ -55,12 +63,44 @@
   </main>
 </div>
 
+<dialog id="del-dialog" class="dlg" aria-labelledby="dlg-h">
+  <form method="dialog" class="dlg-box">
+    <h2 id="dlg-h">确认删除这条<span class="dlg-kind">内容</span>？</h2>
+    <p class="dlg-title-line">《<b class="dlg-title">这条内容</b>》</p>
+    <p class="dlg-note">
+      删除后会一并清掉正文、元数据与图片，<b>不可撤销</b>；
+      之后再跑「更新下载」也不会重新抓这一条。
+    </p>
+    <div class="dlg-actions">
+      <button class="btn" value="cancel">取消</button>
+      <button class="btn danger" id="dlg-ok" value="ok">确认删除</button>
+    </div>
+  </form>
+</dialog>
+
 <script>
   // 按 / 跳到搜索框，Esc 取消焦点
   const box = document.querySelector('.search input[type=search]');
   document.addEventListener('keydown', e => {
     if (e.key === '/' && document.activeElement !== box) { e.preventDefault(); box.focus(); }
     if (e.key === 'Escape') { box.blur(); }
+  });
+
+  // 删除确认：列表卡片与详情页的删除表单共用这一个原生 <dialog>
+  const dlg = document.getElementById('del-dialog');
+  let pending = null;
+  document.addEventListener('click', e => {
+    const btn = e.target.closest('.del-btn');
+    if (!btn) return;
+    e.preventDefault();
+    pending = btn.closest('form');
+    dlg.querySelector('.dlg-title').textContent = pending.dataset.title || '这条内容';
+    dlg.querySelector('.dlg-kind').textContent = pending.dataset.kind || '内容';
+    dlg.showModal();
+  });
+  dlg.addEventListener('close', () => {
+    if (dlg.returnValue === 'ok' && pending) pending.submit();
+    pending = null;
   });
 </script>
 </body>

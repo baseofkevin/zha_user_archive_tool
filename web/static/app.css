@@ -11,6 +11,10 @@
   --accent: #0f766e;
   --accent-soft: #e7f3f0;
   --mark: #fff3c4;
+  --danger: #b42318;
+  --danger-soft: #fdecea;
+  --warn-soft: #fdf6e7;
+  --warn-ink: #7c4a03;
   --shadow: 0 1px 2px rgba(20, 20, 20, .04), 0 6px 18px rgba(20, 20, 20, .045);
   --radius: 12px;
 }
@@ -29,6 +33,10 @@
     --accent: #5ec8b8;
     --accent-soft: #1d3330;
     --mark: #6b5a12;
+    --danger: #f97066;
+    --danger-soft: #3a1d1a;
+    --warn-soft: #2f2718;
+    --warn-ink: #e8c07a;
     --shadow: 0 1px 2px rgba(0, 0, 0, .3);
   }
 }
@@ -356,6 +364,111 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; padding: 0 1
   font-size: 12px;
 }
 
+/* ---------------------------------------------------------- 删除按钮 / 确认框 */
+.del-form { margin: 0; }
+
+.del-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  font: inherit; line-height: 1;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  cursor: pointer;
+  transition: color .15s, border-color .15s, background .15s, opacity .15s;
+}
+.del-btn:hover {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 50%, var(--line));
+}
+.del-btn:focus-visible { outline: 2px solid var(--danger); outline-offset: 2px; }
+
+/* 列表卡片：右上角常驻的小图标（淡显，不抢视线），悬停 / 聚焦时变红 */
+.card-wrap { position: relative; }
+.card-head { padding-right: 32px; }
+.card-wrap .del-btn {
+  position: absolute; top: 9px; right: 10px; z-index: 2;
+  width: 26px; height: 26px;
+  font-size: 12px;
+  opacity: .5;
+}
+.card-wrap:hover .del-btn,
+.card-wrap .del-btn:hover,
+.card-wrap .del-btn:focus-visible { opacity: 1; }
+
+/* 详情页：头部右侧带文字的按钮 */
+.doc-head { align-items: center; }
+.doc-head .grow { flex: 1; }
+.del-btn-text { gap: 4px; padding: 3px 9px; font-size: 12px; font-weight: 600; }
+
+.dlg {
+  width: min(440px, calc(100vw - 32px));
+  padding: 0;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 18px 50px rgba(20, 20, 20, .22);
+}
+.dlg::backdrop { background: rgba(20, 20, 22, .45); }
+.dlg-box { padding: 20px 22px 18px; }
+.dlg h2 { margin: 0 0 10px; font-size: 16.5px; font-weight: 700; }
+.dlg-title-line {
+  margin: 0 0 10px;
+  font-size: 14px; line-height: 1.6; color: var(--ink-2);
+  word-break: break-word;
+}
+.dlg-title-line b { font-weight: 650; }
+.dlg-note { margin: 0; font-size: 13px; line-height: 1.7; color: var(--muted); }
+.dlg-note b { color: var(--danger); }
+.dlg-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+
+.btn {
+  padding: 6px 14px;
+  font: inherit; font-size: 13.5px;
+  color: var(--ink-2);
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.btn:hover { border-color: var(--faint); }
+.btn.danger {
+  color: #fff; background: var(--danger);
+  border-color: var(--danger); font-weight: 600;
+}
+.btn.danger:hover { filter: brightness(1.06); }
+@media (prefers-color-scheme: dark) {
+  .btn.danger { color: #2a100e; }
+}
+
+/* ---------------------------------------------------------- 操作提示条 */
+.flashes {
+  display: flex; flex-direction: column; gap: 8px;
+  max-width: 1180px;
+  margin: 14px auto -6px;
+  padding: 0 24px;
+}
+.flash {
+  padding: 9px 14px;
+  font-size: 13.5px;
+  color: var(--ink-2);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.flash-ok {
+  color: var(--ink);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--line));
+}
+.flash-warn {
+  color: var(--warn-ink);
+  background: var(--warn-soft);
+  border-color: color-mix(in srgb, var(--warn-ink) 32%, var(--line));
+}
+
 /* ---------------------------------------------------------- 杂项 */
 .muted { color: var(--muted); }
 .faint { color: var(--faint); }
@@ -402,4 +515,5 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; padding: 0 1
   .doc h1 { font-size: 21px; }
   .doc-body { font-size: 15.5px; }
   .card-head .fig:nth-of-type(3) { display: none; }
+  .flashes { padding: 0 14px; }
 }
