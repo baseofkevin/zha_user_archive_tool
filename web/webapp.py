@@ -246,6 +246,11 @@ def index():
 
     names = {r["token"]: (r["name"] or r["token"])
              for r in con.execute("SELECT token, name FROM members")}
+    # 详情链接必须带上当前页码：不然从第 N 页点进去，详情页的「返回/回跳」地址
+    # 里没有 page，删完就被送回第 1 页
+    link_args = {k: v for k, v in f.items() if v and k != "kind"}
+    if page > 1:
+        link_args["page"] = page
     items = []
     for r in rows:
         items.append({
@@ -258,8 +263,7 @@ def index():
             "snip": "" if not (r["title"] or "").strip()
                     else highlight(snippet(r["snip"]), f["q"]),
             # kind 是路由参数，筛选条件里同名的要摘掉，否则 url_for 撞参
-            "href": url_for("detail", kind=r["kind"], iid=r["id"],
-                            **{k: v for k, v in f.items() if v and k != "kind"}),
+            "href": url_for("detail", kind=r["kind"], iid=r["id"], **link_args),
             "del": url_for("delete_item", kind=r["kind"], iid=r["id"]),
         })
 

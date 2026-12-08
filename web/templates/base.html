@@ -98,8 +98,63 @@
     dlg.querySelector('.dlg-kind').textContent = pending.dataset.kind || '内容';
     dlg.showModal();
   });
+
+  // 删除后整页会重新加载，浏览器默认停在页首。这里按「URL → 滚动位置」记一份，
+  // 只在"刚删完回来"这一种情况复位（位置相对 .layout 顶部，闪一下的提示条
+  // 撑高了页面也不会错位）；平时的点击跳转不受影响。
+  const POS_MAP = 'zha:positions', POS_RESTORE = 'zha:pos-restore';
+  const layoutEl = document.querySelector('.layout');
+  // 参数排序后再当键：`?page=2&sort=x` 与 `?sort=x&page=2` 是同一个位置
+  const posKey = () => {
+    const q = [...new URLSearchParams(location.search).entries()]
+      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+      .map(([k, v]) => k + '=' + v).join('&');
+    return location.pathname + (q ? '?' + q : '');
+  };
+  const scrolledPastLayout = () =>
+    layoutEl ? Math.round(-layoutEl.getBoundingClientRect().top) : Math.round(window.scrollY);
+
+  function savePos() {
+    if (!layoutEl) return;
+    try {
+      const m = JSON.parse(sessionStorage.getItem(POS_MAP) || '{}');
+      m[posKey()] = scrolledPastLayout();
+      sessionStorage.setItem(POS_MAP, JSON.stringify(m));
+    } catch (err) { /* 隐私模式禁用 storage 时忽略 */ }
+  }
+
+  let posTimer = 0;
+  addEventListener('scroll', () => {
+    clearTimeout(posTimer);
+    posTimer = setTimeout(savePos, 120);
+  }, { passive: true });
+  addEventListener('pagehide', savePos);
+
+  (function restorePos() {
+    if (!layoutEl) return;
+    let flag = null;
+    try {
+      flag = sessionStorage.getItem(POS_RESTORE);
+      if (flag !== '1') return;
+      sessionStorage.removeItem(POS_RESTORE);
+    } catch (err) { return; }
+    let y = 0;
+    try { y = JSON.parse(sessionStorage.getItem(POS_MAP) || '{}')[posKey()] || 0; } catch (err) {}
+    if (!y) return;
+    const go = () => {
+      if (document.readyState === 'loading') return;   // 等 DOM 撑起来再滚
+      window.scrollTo(0, y + layoutEl.getBoundingClientRect().top + window.scrollY);
+    };
+    requestAnimationFrame(go);
+    addEventListener('load', () => setTimeout(go, 0));
+  })();
+
   dlg.addEventListener('close', () => {
-    if (dlg.returnValue === 'ok' && pending) pending.submit();
+    if (dlg.returnValue === 'ok' && pending) {
+      savePos();
+      try { sessionStorage.setItem(POS_RESTORE, '1'); } catch (err) {}
+      pending.submit();
+    }
     pending = null;
   });
 </script>
