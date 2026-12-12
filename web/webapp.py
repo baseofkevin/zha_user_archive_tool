@@ -291,6 +291,8 @@ def detail(kind, iid):
                       (r["owner"],)).fetchone()
     imgs = con.execute("SELECT idx, sha1 FROM item_images WHERE kind=? AND id=? "
                        "ORDER BY idx", (kind, iid)).fetchall()
+    only_author = request.args.get("cm") == "author"
+    threads, flat, cm_author, cm_ctx = _comment_view(con, kind, iid, only_author)
     f = _filters()
     item = {
         "kind": kind, "kind_cn": KIND_CN[kind], "id": iid,
@@ -304,6 +306,12 @@ def detail(kind, iid):
         "body": render_md(r["content_md"] or ""),
         "images": [{"idx": x["idx"], "sha1": x["sha1"]} for x in imgs],
         "del": url_for("delete_item", kind=kind, iid=iid),
+        "threads": threads, "flat": flat,
+        "cm_author": cm_author, "cm_ctx": cm_ctx, "cm_only": only_author,
+        # 切换「只看作者」：带上当前筛选条件，切完还能回到同一个列表位置
+        "cm_toggle": url_for("detail", kind=kind, iid=iid,
+                             **({} if only_author else {"cm": "author"}),
+                             **({k: v for k, v in f.items() if v and k != "kind"})),
     }
     accounts, kinds, sorts, all_n = _sidebar(f)
     stats = {"total": all_n, "matched": all_n,
@@ -311,6 +319,37 @@ def detail(kind, iid):
     back = _qs(**{k: v for k, v in f.items() if v})
     return render_template("detail.html", f=f, item=item, accounts=accounts,
                            kinds=kinds, sorts=sorts, stats=stats, back=back)
+
+
+def _comment_view(con, kind, iid, only_author):
+    """评论按楼还原：根评论带子楼层；only_author 时改成平铺的作者评论流。"""
+    rows = con.execute(
+        "SELECT cid,parent_cid,is_author,is_context,author_name,content_text,"
+        "created,like_count FROM comments WHERE kind=? AND item_id=? "
+        "ORDER BY COALESCE(created,0), cid", (kind, iid)).fetchall()
+    if not rows:
+        return [], [], 0, 0
+    cm_author = sum(1 for c in rows if c["is_author"])
+    cm_ctx = sum(1 for c in rows if not c["is_author"])
+
+    def node(c):
+        return {"cid": c["cid"], "author": c["author_name"] or "匿名",
+                "text": c["content_text"] or "",
+                "created": c["created"], "likes": c["like_count"] or 0,
+                "is_author": bool(c["is_author"]),
+                "is_context": bool(c["is_context"]), "kids": []}
+
+    nodes = {c["cid"]: node(c) for c in rows}
+    if only_author:
+        return [], [nodes[c["cid"]] for c in rows if c["is_author"]], cm_author, cm_ctx
+    threads = []
+    for c in rows:
+        p = c["parent_cid"]
+        if p and p in nodes and p != c["cid"]:
+            nodes[p]["kids"].append(nodes[c["cid"]])
+        else:
+            threads.append(nodes[c["cid"]])
+    return threads, [], cm_author, cm_ctx
 
 
 @app.post("/item/<kind>/<iid>/delete")

@@ -499,6 +499,72 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; padding: 0 1
 }
 .solo code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 
+/* ---------------------------------------------------------- 评论区 */
+.cmts {
+  margin-top: 34px; padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+.cmts-head {
+  display: flex; align-items: baseline; gap: 10px;
+  margin-bottom: 12px;
+}
+.cmts-head .grow { flex: 1; }
+.cmts-title {
+  margin: 0;
+  font-size: 15px; font-weight: 700; letter-spacing: .2px;
+}
+.cmt-toggle {
+  font-size: 12.5px; font-weight: 600;
+  color: var(--accent);
+  padding: 3px 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+  border-radius: 7px;
+  background: var(--accent-soft);
+}
+.cmt-toggle:hover { border-color: var(--accent); }
+
+.cmt {
+  margin: 0 0 10px;
+  padding: 9px 12px;
+  background: var(--panel-2);
+  border: 1px solid var(--line-2);
+  border-radius: 9px;
+}
+/* 作者本人的话：左边一条强调色，和路人上下文区分开 */
+.cmt-author {
+  background: var(--panel);
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
+  border-left: 3px solid var(--accent);
+}
+.cmt-ctx { opacity: .78; }
+.cmt-head {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 7px;
+  margin-bottom: 4px;
+  font-size: 12px;
+}
+.cmt-who { color: var(--ink-2); font-weight: 650; }
+.cmt-badge {
+  padding: 0 5px;
+  font-size: 11px; font-weight: 700;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 4px;
+}
+.cmt-badge-ctx { color: var(--muted); background: var(--line-2); }
+.cmt-when, .cmt-like { color: var(--faint); font-variant-numeric: tabular-nums; }
+.cmt-body {
+  font-size: 14px; line-height: 1.7;
+  color: var(--ink-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.cmt .cmt { margin: 8px 0 0; }
+.cmts-note { margin: 14px 0 0; font-size: 12px; }
+
+@media (prefers-color-scheme: dark) {
+  .cmt-badge { background: #16302c; color: #7fd6c9; }
+}
+
 /* ---------------------------------------------------------- 窄屏 */
 @media (max-width: 900px) {
   .layout { grid-template-columns: 1fr; gap: 16px; padding: 16px 14px 60px; }

@@ -25,7 +25,7 @@ import sqlite3
 import sys
 import time
 
-TOOL_VERSION = "3.5.0"
+TOOL_VERSION = "3.6.0"
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
@@ -325,6 +325,31 @@ CREATE TABLE IF NOT EXISTS item_images (
 
 CREATE INDEX IF NOT EXISTS idx_item_images_sha ON item_images(sha1);
 
+-- 评论：默认只落「作者本人的评论」+ 被作者回复的那条根评论（作上下文）
+-- cid 是知乎评论 id；parent_cid 指向根评论，楼中楼层级靠它还原
+-- is_context=1 表示这条不是作者写的，只是为了让作者回复读得懂而留的引用
+CREATE TABLE IF NOT EXISTS comments (
+  owner TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL,
+  item_id TEXT NOT NULL,
+  cid TEXT NOT NULL,
+  parent_cid TEXT,
+  root_cid TEXT,
+  is_author INTEGER NOT NULL DEFAULT 0,
+  is_context INTEGER NOT NULL DEFAULT 0,
+  author_name TEXT, author_token TEXT,
+  content_html TEXT,                  -- 评论原始 HTML（含 <p>/<img>）
+  content_text TEXT,                  -- 去标签纯文本，供展示与检索
+  created INTEGER,                    -- unix 秒
+  like_count INTEGER, child_count INTEGER,
+  meta_json TEXT,
+  fetched_at TEXT,
+  PRIMARY KEY (item_id, cid)
+);
+
+CREATE INDEX IF NOT EXISTS idx_comments_item ON comments(kind, item_id, created);
+CREATE INDEX IF NOT EXISTS idx_comments_author ON comments(owner, is_author);
+
 -- 用户主动删除的墓碑：条目从 items 物理删除后仍留一行，防止下次 update/import
 -- 重新枚举到又抓回来。恢复只能手动删这行（有意为之：删除=真的不想再见到它）
 CREATE TABLE IF NOT EXISTS deleted_items (
@@ -364,7 +389,9 @@ CREATE TABLE IF NOT EXISTS items_snapshot (
 # 未来加列时的自愈迁移（老库直接跑新脚本也能用）
 EXPECT_COLS = {
     "items": ["owner", "md_chars", "repin_from", "status", "seen_run", "first_seen",
-              "last_seen", "fetched_at", "rendered_at", "meta_json"],
+              "last_seen", "fetched_at", "rendered_at", "meta_json",
+              # 评论抓取进度：none（本来就没评论）/ done（翻到底）/ partial（中途断了）
+              "comment_state", "comment_seen", "comment_saved", "comment_scan_at"],
     "members": ["follower_count", "raw", "checked_at"],
     "runs": ["owner"],
 }
@@ -509,6 +536,7 @@ def delete_item(con, owner, kind, iid, note="web"):
     who = r["owner"] or (owner or "")
     title = r["title"] or ""
     con.execute("DELETE FROM item_images WHERE kind=? AND id=?", (kind, iid))
+    con.execute("DELETE FROM comments WHERE kind=? AND item_id=?", (kind, iid))
     con.execute("DELETE FROM items WHERE kind=? AND id=?", (kind, iid))
     # 快照里也清掉，否则下次 diff 会把它当成「在知乎消失了」再报一遍
     con.execute("DELETE FROM items_snapshot WHERE kind=? AND id=?", (kind, iid))

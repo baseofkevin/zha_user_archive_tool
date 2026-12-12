@@ -159,6 +159,12 @@ def stats(proj, quiet=False):
                               "first": r["mn"], "last": r["mx"]}
     img = con.execute("SELECT COUNT(*) n, COALESCE(SUM(size),0) b FROM images").fetchone()
     out["images"] = {"count": img["n"], "bytes": img["b"]}
+    cm = con.execute(
+        "SELECT COUNT(*) n, COALESCE(SUM(is_author),0) a, "
+        "COUNT(DISTINCT item_id) its FROM comments WHERE owner=?",
+        (proj.token,)).fetchone()
+    out["comments"] = {"rows": cm["n"] or 0, "author": cm["a"] or 0,
+                       "items": cm["its"] or 0}
     run = con.execute("SELECT * FROM runs ORDER BY run_id DESC LIMIT 1").fetchone()
     if run:
         out["last_run"] = {"cmd": run["cmd"], "started": run["started"],
@@ -181,6 +187,10 @@ def stats(proj, quiet=False):
                 f" {k['chars']:>9,} 字{rng}"
                 + (f"  已消失 {k['gone']}" if k["gone"] else ""))
         log(f"  图片 {out['images']['count']} 张 {human(out['images']['bytes'])}")
+        c = out["comments"]
+        if c["rows"]:
+            log(f"  评论 作者本人 {c['author']} 条（共 {c['rows']} 行，"
+                f"覆盖 {c['items']} 条内容）")
         if out.get("last_run"):
             lr = out["last_run"]
             log(f"  最近运行 {lr['cmd']} @ {lr['started']} → {lr['status']}")

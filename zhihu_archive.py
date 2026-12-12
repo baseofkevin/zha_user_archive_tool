@@ -11,6 +11,7 @@
     ./zhihu_archive.py update                           # 增量更新（多账号库自动全量更新）
     ./zhihu_archive.py update  -t <token>               # 只更新一个账号
     ./zhihu_archive.py update  --all                    # 显式更新全部账号
+    ./zhihu_archive.py comments -t <token>              # 抓评论区里作者本人的讨论
     ./zhihu_archive.py verify  -t <token>               # 只校验
     ./zhihu_archive.py stats   -t <token>               # 看统计
     ./zhihu_archive.py search  关键词                    # 跨账号检索
@@ -65,6 +66,14 @@ def open_cookie(args):
             raise core.UsageError(f"cookie 文件不存在：{args.cookie_file}")
         ck = open(args.cookie_file, encoding="utf-8").read().strip()
     return ck
+
+
+def comment_kinds(args):
+    """--with-comments / comments 的默认范围：只回答与文章，想法要 -k pin 才抓。"""
+    from zha_crawl import COMMENT_KINDS, COMMENT_RES
+    if getattr(args, "kinds", None):
+        return [k for k in parse_kinds(args.kinds) if k in COMMENT_RES]
+    return list(COMMENT_KINDS)
 
 
 def with_clone(proj, fn):
@@ -175,6 +184,52 @@ def cmd_render(args):
     return EXIT_OK
 
 
+def cmd_comments(args):
+    """抓「作者在评论区的讨论」：根评论翻到底，只落作者本人 + 读得懂所需的上下文。"""
+    from zha_crawl import fetch_comments
+
+    kinds = comment_kinds(args)
+
+    def run_one(proj, quiet=False):
+        run_id = start_run(proj.db, "comments", proj.token)
+        try:
+            res = fetch_comments(proj, kinds, max_pages=args.max_pages,
+                                 child_pages=args.child_pages, force=args.force,
+                                 limit_items=(args.items or None), quiet=quiet)
+            finish_run(proj.db, run_id, "ok", res)
+            return res
+        except ZhaError as e:
+            finish_run(proj.db, run_id, "failed", note=str(e))
+            raise
+
+    owners = core.db_owners()
+    if args.all or (not (args.token or "").strip() and len(owners) > 1):
+        if not owners:
+            raise core.UsageError(
+                f"库里还没有账号：{core.DB_PATH}\n先用 `init` / `run` / `import` 建库")
+        proj = resolve_project(args.project, owners[0], open_cookie(args))
+        bad = []
+        for i, tok in enumerate(owners, 1):
+            proj.token = tok
+            log(f"\n──── ({i}/{len(owners)}) {tok} " + "─" * 36)
+            try:
+                run_one(proj)
+            except AuthError as e:
+                log(f"[comments] {tok} 登录态失效，后续账号中止：{e}")
+                return e.code
+            except ZhaError as e:
+                log(f"[comments] {tok} 失败：{e}")
+                bad.append(tok)
+        if bad:
+            log(f"[comments] {len(bad)}/{len(owners)} 个账号未完成：{'、'.join(bad)}")
+            return EXIT_PARTIAL
+        return EXIT_OK
+
+    proj = resolve_project(args.project, args.token, open_cookie(args))
+    run_one(proj)
+    return EXIT_OK
+
+
 def _final_verify(proj, run_id, res, cmd, quiet=False):
     from zha_verify import verify
     v = verify(proj, quiet=quiet)
@@ -193,7 +248,7 @@ def _final_verify(proj, run_id, res, cmd, quiet=False):
 
 def cmd_run(args):
     proj = resolve_project(args.project, args.token, open_cookie(args))
-    from zha_crawl import crawl, fetch, probe
+    from zha_crawl import crawl, fetch, fetch_comments, probe
     from zha_render import render
     run_id = start_run(proj.db, "run", proj.token)
     res = {}
@@ -201,6 +256,8 @@ def cmd_run(args):
         probe(proj)
         res["crawl"] = crawl(proj, parse_kinds(args.kinds), force=args.force, run_id=run_id)
         res["fetch"] = fetch(proj, parse_kinds(args.kinds))
+        if getattr(args, "with_comments", False):
+            res["comments"] = fetch_comments(proj, comment_kinds(args))
         res["render"] = render(proj, parse_kinds(args.kinds), force=args.force)
     except ZhaError as e:
         finish_run(proj.db, run_id, "failed", res, note=str(e))
@@ -213,8 +270,8 @@ def _update_one(proj, args, quiet_verify=False):
 
     返回 {"code", "diff", "res"}；不抛异常之外的流程控制。
     """
-    from zha_crawl import (crawl, diff, fetch, invalidate_changed, mark_gone,  # noqa: F401
-                           probe)
+    from zha_crawl import (crawl, diff, fetch, fetch_comments,  # noqa: F401
+                           invalidate_changed, mark_gone, probe)
     from zha_render import render
 
     kinds = parse_kinds(args.kinds)
@@ -241,6 +298,8 @@ def _update_one(proj, args, quiet_verify=False):
         finish_run(proj.db, run_id, "ok", res, note="dry-run")
         return {"code": EXIT_OK, "diff": d, "res": res}
     res["fetch"] = fetch(proj, kinds, quiet=quiet_verify)
+    if getattr(args, "with_comments", False):
+        res["comments"] = fetch_comments(proj, comment_kinds(args), quiet=quiet_verify)
     res["render"] = render(proj, kinds, quiet=quiet_verify)
     finish_run(proj.db, run_id, "ok", res)
     code = _final_verify(proj, run_id, res, "update", quiet=quiet_verify)
@@ -410,6 +469,25 @@ def cmd_show(args):
         if first == f"# {(r['title'] or '').strip()}":   # 去掉与标题重复的一级标题
             body = body.split("\n", 1)[1].lstrip("\n")
         print(body)
+
+    if not args.no_comments:
+        cms = con.execute(
+            "SELECT author_name, created, like_count, is_context, content_text "
+            "FROM comments WHERE kind=? AND item_id=? ORDER BY COALESCE(created,0)",
+            (r["kind"], r["id"])).fetchall()
+        mine = [c for c in cms if not c["is_context"]]
+        if cms:
+            log("-" * 60)
+            log(f"评论区（作者本人 {len(mine)} 条"
+                + (f"，另有 {len(cms)-len(mine)} 条路人评论作上下文" if len(cms) > len(mine) else "")
+                + "）")
+            for c in cms:
+                tag = "作者" if not c["is_context"] else "路人"
+                when = (dt.datetime.fromtimestamp(c["created"]).strftime("%Y-%m-%d")
+                        if c["created"] else "-")
+                log(f"  [{tag}] {c['author_name'] or '?':<12} {when}  ▲{c['like_count'] or 0}")
+                for line in (c["content_text"] or "").splitlines() or [""]:
+                    log(f"      {line}")
     return EXIT_OK
 
 
@@ -681,9 +759,23 @@ def build_parser():
                        help="crawl 重头枚举 / render 全量重渲染")
         p.set_defaults(func=fn)
 
+    p = sub.add_parser("comments", parents=[common],
+                       help="抓评论区里作者本人的讨论（增量、可断点续传）")
+    p.add_argument("-k", "--kinds", help="限定类型：answer,article,pin（默认回答+文章）")
+    p.add_argument("--all", action="store_true", help="库里所有账号一起抓")
+    p.add_argument("--max-pages", type=int, default=0,
+                   help="每条内容最多翻几页根评论（0 = 不限，默认）")
+    p.add_argument("--child-pages", type=int, default=None,
+                   help="每层楼中楼最多翻几页（默认不限；0 = 只用接口内联的前 2 条）")
+    p.add_argument("--items", type=int, default=0, help="本次最多处理几条内容（试跑用）")
+    p.add_argument("--force", action="store_true", help="已抓完的也重抓")
+    p.set_defaults(func=cmd_comments)
+
     p = sub.add_parser("run", parents=[common], help="首次全量：探测→枚举→抓正文→渲染→校验")
     p.add_argument("-k", "--kinds", help="限定类型：answer,article,pin")
     p.add_argument("--force", action="store_true", help="忽略断点，从头拉")
+    p.add_argument("--with-comments", action="store_true",
+                   help="顺带抓评论区里作者本人的讨论")
     p.set_defaults(func=cmd_run)
 
     p = sub.add_parser("update", parents=[common],
@@ -692,6 +784,8 @@ def build_parser():
     p.add_argument("--all", action="store_true",
                    help="更新库里全部账号（多账号库不带 -t 时也是全部）")
     p.add_argument("--dry-run", action="store_true", help="只预演比对，不动真库")
+    p.add_argument("--with-comments", action="store_true",
+                   help="顺带抓评论区里作者本人的讨论")
     p.set_defaults(func=cmd_update)
 
     p = sub.add_parser("diff", parents=[common], help="只看新增/消失/被编辑（不动库）")
@@ -709,6 +803,7 @@ def build_parser():
     p.add_argument("id", help="内容 ID")
     p.add_argument("-k", "--kind", choices=KINDS, help="类型（默认自动找）")
     p.add_argument("--no-body", action="store_true", help="只看元数据")
+    p.add_argument("--no-comments", action="store_true", help="不打印评论区")
     p.set_defaults(func=cmd_show)
 
     p = sub.add_parser("search", parents=[common], help="全文关键词检索")

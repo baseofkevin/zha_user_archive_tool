@@ -44,6 +44,44 @@
     {% if item.body %}{{ item.body | safe }}{% else %}<p class="muted">（正文未入库）</p>{% endif %}
   </div>
 
+  {% if item.threads or item.flat %}
+  {% macro cmt(n, depth) %}
+  <div class="cmt{% if n.is_author %} cmt-author{% endif %}{% if n.is_context %} cmt-ctx{% endif %}"
+       {% if depth %}style="margin-left:{{ 16 * (depth if depth < 5 else 5) }}px"{% endif %}>
+    <div class="cmt-head">
+      <span class="cmt-who">{{ n.author }}</span>
+      {% if n.is_author %}<span class="cmt-badge">作者</span>{% endif %}
+      {% if n.is_context %}<span class="cmt-badge cmt-badge-ctx">被作者回复</span>{% endif %}
+      <span class="cmt-when">{{ n.created | dt }}</span>
+      {% if n.likes %}<span class="cmt-like">▲ {{ n.likes | num }}</span>{% endif %}
+    </div>
+    <div class="cmt-body">{{ n.text }}</div>
+    {% for k in n.kids %}{{ cmt(k, depth + 1) }}{% endfor %}
+  </div>
+  {% endmacro %}
+
+  <section class="cmts">
+    <div class="cmts-head">
+      <h2 class="cmts-title">评论区</h2>
+      <span class="faint">作者本人 {{ item.cm_author }} 条{% if item.cm_ctx %} · 另存 {{ item.cm_ctx }} 条路人评论作上下文{% endif %}</span>
+      <span class="grow"></span>
+      {% if item.cm_author %}
+      <a class="cmt-toggle" href="{{ item.cm_toggle }}">{{ '看完整讨论' if item.cm_only else '只看作者' }}</a>
+      {% endif %}
+    </div>
+    {% if item.cm_only %}
+      {% if item.flat %}
+        {% for n in item.flat %}{{ cmt(n, 0) }}{% endfor %}
+      {% else %}
+        <p class="muted">这条内容的作者没在评论区回复过。</p>
+      {% endif %}
+    {% else %}
+      {% for n in item.threads %}{{ cmt(n, 0) }}{% endfor %}
+    {% endif %}
+    <p class="faint cmts-note">只归档了作者本人的评论（含被其回复的那层楼）；他人评论没有入库。</p>
+  </section>
+  {% endif %}
+
   <footer class="doc-foot">
     <span class="faint">内容 ID {{ item.id }}</span>
     {% if item.images %}<span class="faint">· 引用图片 {{ item.images | length }} 张</span>{% endif %}
